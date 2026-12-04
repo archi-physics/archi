@@ -28,6 +28,7 @@ const CONFIG = {
     NEW_CONVERSATION: '/api/new_conversation',
     DELETE_CONVERSATION: '/api/delete_conversation',
     RENAME_CONVERSATION: '/api/rename_conversation',
+    EXPORT_CONVERSATION: '/api/export_conversation',
     AB_PREFERENCE: '/api/ab/preference',
     AB_PENDING: '/api/ab/pending',
     AB_POOL: '/api/ab/pool',
@@ -316,6 +317,31 @@ const API = {
         client_id: this.clientId,
       }),
     });
+  },
+
+  async exportConversation(conversationId, format, clientId) {
+    const params = new URLSearchParams({
+      conversation_id: String(conversationId),
+      format: format || 'md',
+      client_id: clientId || this.clientId,
+    });
+    const resp = await fetch(`${CONFIG.ENDPOINTS.EXPORT_CONVERSATION}?${params.toString()}`);
+    if (!resp.ok) {
+      const data = await resp.json().catch(() => null);
+      throw new Error(data?.error || `Export failed (${resp.status})`);
+    }
+    const blob = await resp.blob();
+    const contentDisposition = resp.headers.get('Content-Disposition') || '';
+    const filenameMatch = contentDisposition.match(/filename="?([^"]+)"?/);
+    const filename = filenameMatch ? filenameMatch[1] : `conversation_${conversationId}.${format || 'md'}`;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
   },
 
   async *streamResponse(history, conversationId, configName, signal = null, provider = null, model = null, playbookName = undefined) {
@@ -2236,6 +2262,13 @@ const UI = {
               <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
             </svg>
             <span class="conversation-item-title">${title}</span>
+            <button class="conversation-item-export" data-id="${conv.conversation_id}" aria-label="Export conversation" title="Download conversation (Shift+click for JSON)">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                <polyline points="7 10 12 15 17 10"/>
+                <line x1="12" y1="15" x2="12" y2="3"/>
+              </svg>
+            </button>
             <button class="conversation-item-rename" data-id="${conv.conversation_id}" aria-label="Rename conversation" title="Rename conversation">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                 <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
@@ -2264,6 +2297,7 @@ const UI = {
       item.addEventListener('click', (e) => {
         if (e.target.closest('.conversation-item-delete')) return;
         if (e.target.closest('.conversation-item-rename')) return;
+        if (e.target.closest('.conversation-item-export')) return;
         if (e.target.closest('.conversation-item-title-input')) return;
         const id = Number(item.dataset.id);
         clearTimeout(loadTimer);
@@ -2291,6 +2325,15 @@ const UI = {
         const titleSpan = item.querySelector('.conversation-item-title');
         const currentTitle = titleSpan ? titleSpan.textContent : '';
         UI.startRenameInline(item, id, currentTitle);
+      });
+    });
+
+    list.querySelectorAll('.conversation-item-export').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = Number(btn.dataset.id);
+        const format = e.shiftKey ? 'json' : 'md';
+        Chat.exportConversation(id, format);
       });
     });
 
@@ -4896,6 +4939,14 @@ const Chat = {
       console.error('Failed to rename conversation:', e);
       if (onError) onError();
       UI.showToast('Failed to rename conversation.');
+    }
+  },
+
+  async exportConversation(conversationId, format) {
+    try {
+      await API.exportConversation(conversationId, format, API.clientId);
+    } catch (err) {
+      UI.showToast(`Export failed: ${err.message}`, 'error');
     }
   },
 
