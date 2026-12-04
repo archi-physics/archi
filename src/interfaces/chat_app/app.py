@@ -2807,6 +2807,7 @@ class FlaskAppWrapper(object):
         self.add_endpoint('/api/new_conversation', 'new_conversation', self.require_auth(self.new_conversation), methods=["POST"])
         self.add_endpoint('/api/delete_conversation', 'delete_conversation', self.require_auth(self.delete_conversation), methods=["POST"])
         self.add_endpoint('/api/rename_conversation', 'rename_conversation', self.require_auth(self.rename_conversation), methods=["POST"])
+        self.add_endpoint('/api/export_conversation', 'export_conversation', self.require_auth(self.export_conversation), methods=["GET"])
 
         # A/B testing endpoints
         logger.info("Adding A/B testing API endpoints")
@@ -5430,6 +5431,115 @@ class FlaskAppWrapper(object):
             return jsonify({'error': f'Invalid parameter: {str(e)}'}), 400
         except Exception as e:
             logger.error(f"Error in rename_conversation: {str(e)}")
+            return jsonify({'error': str(e)}), 500
+
+    def export_conversation(self):
+        """
+        Export a conversation as Markdown or JSON for download.
+
+        Query parameters:
+        - conversation_id: The ID of the conversation to export
+        - client_id: Client ID for anonymous ownership check
+        - format: 'md' (default) or 'json'
+
+        Returns:
+            File download response (Content-Disposition: attachment)
+        """
+        import re as _re
+        try:
+            conversation_id = request.args.get('conversation_id', type=int)
+            client_id = request.args.get('client_id')
+            user_id = session.get('user', {}).get('id') or None
+            fmt = request.args.get('format', 'md').lower()
+
+            if not conversation_id:
+                return jsonify({'error': 'conversation_id is required'}), 400
+            if not user_id and not client_id:
+                return jsonify({'error': 'client_id is required'}), 400
+            if fmt not in ('md', 'json'):
+                return jsonify({'error': 'format must be md or json'}), 400
+
+            conn = psycopg2.connect(**self.pg_config)
+            cursor = conn.cursor()
+
+            # Ownership check — same dual-track pattern as load/delete
+            if user_id:
+                cursor.execute(SQL_GET_CONVERSATION_METADATA_BY_USER,
+                               (conversation_id, user_id, client_id))
+            else:
+                cursor.execute(SQL_GET_CONVERSATION_METADATA,
+                               (conversation_id, client_id))
+            meta_row = cursor.fetchone()
+
+            if not meta_row:
+                cursor.close()
+                conn.close()
+                return jsonify({'error': 'Conversation not found'}), 404
+
+            title = meta_row[1] or f"Conversation {conversation_id}"
+            created_at = meta_row[2].isoformat() if meta_row[2] else None
+
+            # Fetch messages — same query as load_conversation
+            history_rows = _query_convo_history_rows(cursor, conversation_id)
+            cursor.close()
+            conn.close()
+
+            # Build a safe filename from the title
+            safe_title = _re.sub(r'[^\w\s-]', '', title).strip()
+            safe_title = _re.sub(r'[\s]+', '_', safe_title)[:60] or f"conversation_{conversation_id}"
+
+            if fmt == 'json':
+                messages = [
+                    {
+                        'sender': row[0],
+                        'content': row[1],
+                        'message_id': row[2],
+                    }
+                    for row in history_rows
+                ]
+                payload = {
+                    'conversation_id': conversation_id,
+                    'title': title,
+                    'created_at': created_at,
+                    'messages': messages,
+                }
+                import json as _json
+                body = _json.dumps(payload, indent=2, ensure_ascii=False)
+                content_type = 'application/json'
+                filename = f"{safe_title}.json"
+            else:
+                # Markdown format
+                lines = [f"# {title}", ""]
+                if created_at:
+                    lines += [f"*Exported from archi — {created_at[:10]}*", ""]
+                lines.append("---")
+                lines.append("")
+                for row in history_rows:
+                    sender = row[0]
+                    content = row[1] or ""
+                    label = "**You**" if sender == "User" else "**archi**"
+                    lines.append(f"{label}")
+                    lines.append("")
+                    lines.append(content)
+                    lines.append("")
+                    lines.append("---")
+                    lines.append("")
+                body = "\n".join(lines)
+                content_type = 'text/markdown; charset=utf-8'
+                filename = f"{safe_title}.md"
+
+            from flask import Response as _Resp
+            return _Resp(
+                body,
+                status=200,
+                headers={
+                    'Content-Type': content_type,
+                    'Content-Disposition': f'attachment; filename="{filename}"',
+                },
+            )
+
+        except Exception as e:
+            logger.error(f"Error in export_conversation: {str(e)}")
             return jsonify({'error': str(e)}), 500
 
     # =========================================================================
