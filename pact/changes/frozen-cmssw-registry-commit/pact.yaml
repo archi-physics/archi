@@ -1,0 +1,23 @@
+pact_version: 5
+id: frozen-cmssw-registry-commit
+title: Scope the frozen CMSSW catalog commit to the source registry
+tier: 1
+why: >-
+  Issue #909 reports that the frozen CMSSW guide stages unrelated files when
+  committing a change to the deployment source registry.
+affected_code:
+  - docs/frozen-cmssw-input.md
+requirements:
+  - id: req.frozen-cmssw-registry-commit.docs
+    statement: >-
+      The guide commits only source_registry.yaml and explains that the
+      deployment checkout must be clean before publishing.
+tasks:
+  - id: task.frozen-cmssw-registry-commit.docs
+    requirement: req.frozen-cmssw-registry-commit.docs
+    verification: >-
+      Run the documented commit command in a temporary Git repository and
+      verify that unrelated staged, unstaged, and untracked files stay out
+      of the commit.
+evidence: []
+decisions: []
