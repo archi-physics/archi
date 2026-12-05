@@ -1,0 +1,51 @@
+pact_version: 5
+id: frozen-cmssw-registry-commit
+title: Scope the frozen CMSSW catalog commit to the source registry
+tier: 1
+why: >-
+  Issue #909 reports that the frozen CMSSW guide stages unrelated files when
+  committing a change to the deployment source registry.
+affected_code:
+  - docs/frozen-cmssw-input.md
+requirements:
+  - id: req.frozen-cmssw-registry-commit.docs
+    statement: >-
+      The guide commits only source_registry.yaml, requires the installed
+      deployment files to be committed before editing, says to stop if the
+      commit fails, and explains that the deployment checkout must be clean
+      before publishing.
+tasks:
+  - id: task.frozen-cmssw-registry-commit.docs
+    requirement: req.frozen-cmssw-registry-commit.docs
+    verification: >-
+      Run the documented commit command in a temporary Git repository and
+      verify that unrelated staged, unstaged, and untracked files stay out
+      of the commit, that it fails on a never-committed registry, and that it
+      succeeds once a baseline is committed.
+evidence:
+- kind: manual
+  requirement: req.frozen-cmssw-registry-commit.docs
+  status: pass
+  command: Run the documented commands from the feature commit and its parent in four temporary
+    Git repositories. Assert commit paths with git diff-tree and remaining changes with git
+    status --short.
+  head: e5f0220f92a7742196a78649fe2d49aaea1e9897
+  at: '2026-12-05T10:22:42+00:00'
+  note: Four cases passed. Original command commits unrelated staged, unstaged, deleted and
+    untracked files. Replacement commits only the registry with an unstaged edit or a partially
+    staged edit and preserves all unrelated changes. With an unchanged registry it refuses
+    to commit.
+- kind: manual
+  requirement: req.frozen-cmssw-registry-commit.docs
+  status: pass
+  command: Replay the guide's commit command and the original git add -A form in temporary
+    Git repositories. Assert commit paths with git diff-tree and remaining changes with git
+    status --short.
+  head: cf57e7f52e177858992268283a5c3da6be9b209c
+  at: '2026-12-05T10:58:40+00:00'
+  note: Replacement commits only the registry with an unstaged or partially staged edit and
+    preserves unrelated changes. It refuses an unchanged registry. It fails with a pathspec
+    error on a never-committed registry (the original command succeeded there) and succeeds
+    once the install files are committed as a baseline. Temporary repositories only; no real
+    okg install was run.
+decisions: []
