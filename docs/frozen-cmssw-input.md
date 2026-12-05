@@ -23,7 +23,10 @@ entry keyed `cmssw-releases.cmssw_releases`, the id the pack's live entry has.
 
 **It replaces the live entry; it does not add to it.** After installing an
 instance that selects the pack (`archi render --bundle <bundle> --with
-cmssw-releases`, then `okg install`), open the deployment's
+cmssw-releases`, then `okg install`), check that the files `okg install` wrote
+are committed. If they are not, commit them before editing anything (see
+"Install the bundle" in the [CERN team quickstart](cern-team-quickstart.md)).
+Then open the deployment's
 `source_registry.yaml`, replace the `cmssw-releases.cmssw_releases` entry with
 the frozen one, and fill its three placeholders: the deployment name, the
 absolute path of the reviewed map, and its digest,
@@ -34,6 +37,7 @@ deployment directory, commit the registry change:
 git commit --only -m "pin the CMSSW release catalog" -- source_registry.yaml
 ```
 
+If the commit fails, stop and fix the cause; do not run the commands below.
 Publishing requires a clean deployment checkout. Run `git status --short`
 and handle any remaining changes separately before continuing.
 
