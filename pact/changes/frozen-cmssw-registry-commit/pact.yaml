@@ -19,5 +19,17 @@ tasks:
       Run the documented commit command in a temporary Git repository and
       verify that unrelated staged, unstaged, and untracked files stay out
       of the commit.
-evidence: []
+evidence:
+- kind: manual
+  requirement: req.frozen-cmssw-registry-commit.docs
+  status: pass
+  command: Run the documented commands from the feature commit and its parent in four temporary
+    Git repositories. Assert commit paths with git diff-tree and remaining changes with git
+    status --short.
+  head: e5f0220f92a7742196a78649fe2d49aaea1e9897
+  at: '2026-12-05T10:22:42+00:00'
+  note: Four cases passed. Original command commits unrelated staged, unstaged, deleted and
+    untracked files. Replacement commits only the registry with an unstaged edit or a partially
+    staged edit and preserves all unrelated changes. With an unchanged registry it refuses
+    to commit.
 decisions: []
