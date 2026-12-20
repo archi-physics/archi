@@ -152,6 +152,7 @@ class CorpusError(RuntimeError):
 @dataclass(frozen=True)
 class PlannedSource:
     source: str
+    registry_key: str
     group: str
     directory: Path
     #: the registry entry's params with the deployment's values filled in
@@ -162,7 +163,7 @@ class PlannedSource:
 class Plan:
     included: list[PlannedSource] = field(default_factory=list)
     left_out: dict[str, str] = field(default_factory=dict)
-    #: git-code checkouts: (registry source, repository name, checkout directory, exclude globs)
+    #: git-code checkouts: (full registry key, repository name, checkout directory, exclude globs)
     repos: list[tuple[str, str, Path, tuple[str, ...]]] = field(default_factory=list)
 
 
@@ -172,60 +173,73 @@ def plan_sources(registry: Mapping[str, Any], *, data_root: Path, answers: Optio
     values = {str(k): str(v) for k, v in (answers or {}).items() if v is not None}
     values["archi_data_root"] = str(data_root)
     plan = Plan()
+    keys_by_name: dict[str, str] = {}
     groups_seen: dict[str, str] = {}
     for key in sorted(registry):
         entry = registry[key]
+        if isinstance(entry, Mapping) and entry.get("enabled") is False:
+            continue  # not enabled on the instance: neither in nor left out
         # A rendered instance names a source `<pack>.<source>` (twiki.twiki_eos); the groups, the
         # reasons and the gold lookup (raw_arm.record_for) all use the source name alone.
         name = key.rsplit(".", 1)[-1]
+        if name in keys_by_name:
+            raise CorpusError(f"registry entries {keys_by_name[name]!r} and {key!r} share source name {name!r}")
+        keys_by_name[name] = key
+        label = f"registry entry {key!r}"
         if not isinstance(entry, Mapping):
-            plan.left_out[name] = "its registry entry is not a mapping"
+            plan.left_out[name] = f"{label} is not a mapping"
             continue
-        if entry.get("enabled") is False:
-            continue  # not enabled on the instance: neither in nor left out
+        raw_params = entry.get("params")
+        if raw_params is None:
+            raw_params = {}
+        if not isinstance(raw_params, Mapping):
+            plan.left_out[name] = f"{label} has params that are not a mapping"
+            continue
         if entry.get("module") == GIT_FILES_MODULE:
-            params = _fill(dict(entry.get("params") or {}), values)
+            params = _fill(dict(raw_params), values)
             root = params.get("repo_root")
             if not isinstance(root, str) or not root or _PLACEHOLDER.search(root):
-                plan.left_out[name] = f"its repo_root {root!r} names a value the deployment does not record"
+                plan.left_out[name] = f"{label}: repo_root {root!r} names a value the deployment does not record"
                 continue
             directory = _locate(Path(root), data_root, deployment_dir)
             repo = str(params.get("repo") or directory.name)
             if _PLACEHOLDER.search(repo) or "/" in repo or repo in (".", ".."):
                 repo = directory.name
             globs = tuple(str(g) for g in params.get("exclude_globs") or ())
-            plan.repos.append((name, repo, directory, globs))
+            plan.repos.append((key, repo, directory, globs))
             continue
         spec = SOURCE_GROUPS.get(name)
         if spec is None:
-            plan.left_out[name] = (_MONIT if name.startswith("monit_")
-                                   else LEFT_OUT_REASONS.get(name, "no archi.snapshot group reads this source's cache"))
+            reason = (_MONIT if name.startswith("monit_")
+                      else LEFT_OUT_REASONS.get(name, "no archi.snapshot group reads this source's cache"))
+            plan.left_out[name] = f"{label}: {reason}"
             continue
         if entry.get("module") != spec.module:
-            plan.left_out[name] = (f"its reader is {entry.get('module')}, not the cache reader {spec.module} "
-                                   f"that the snapshot group {spec.group} checks")
+            plan.left_out[name] = (f"{label}: its reader is {entry.get('module')}, not the cache reader "
+                                   f"{spec.module} that the snapshot group {spec.group} checks")
             continue
-        params = _fill(dict(entry.get("params") or {}), values)
-        raw = (entry.get("params") or {}).get(spec.param)
+        params = _fill(dict(raw_params), values)
+        raw = raw_params.get(spec.param)
         if not raw:
-            plan.left_out[name] = f"its registry entry sets no {spec.param}"
+            plan.left_out[name] = f"{label} sets no {spec.param}"
             continue
         text = _PLACEHOLDER.sub(lambda m: values.get(m.group(1), m.group(0)), str(raw))
         if _PLACEHOLDER.search(text):
-            plan.left_out[name] = f"{spec.param} {raw} names a value the deployment does not record"
+            plan.left_out[name] = f"{label}: {spec.param} {raw} names a value the deployment does not record"
             continue
         path = _locate(Path(text), data_root, deployment_dir)
         directory = path if spec.param.endswith("_root") else path.parent
-        if spec.group in groups_seen:
-            raise CorpusError(f"sources {groups_seen[spec.group]} and {name} both map to snapshot group {spec.group}")
-        groups_seen[spec.group] = name
         if spec.group == "twiki-eos":
             unresolved = [k for k in TWIKI_SCOPE_PARAMS if isinstance(params.get(k), str) and _PLACEHOLDER.search(params[k])]
             if unresolved:
-                plan.left_out[name] = (f"{', '.join(unresolved)} name a value the deployment does not record, so the "
-                                       "pages the reader keeps are unknown")
+                plan.left_out[name] = (f"{label}: {', '.join(unresolved)} name a value the deployment does not "
+                                       "record, so the pages the reader keeps are unknown")
                 continue
-        plan.included.append(PlannedSource(name, spec.group, directory, params))
+        if spec.group in groups_seen:
+            raise CorpusError(f"registry entries {groups_seen[spec.group]!r} and {key!r} both map to "
+                              f"snapshot group {spec.group!r}")
+        groups_seen[spec.group] = key
+        plan.included.append(PlannedSource(name, key, spec.group, directory, params))
     plan.left_out.setdefault(OPS_RECORD, OPS_RECORD_REASON)
     return plan
 
@@ -536,6 +550,7 @@ def build_corpus(plan: Plan, *, bundle: str, out_root: Path, built_by: Optional[
     beside the digest so a run can tell when the graph has moved on. Nothing is written when a
     group is refused; the error names each refusal."""
     from archi.snapshot.builder import (
+        BuildRefused,
         LOCK_NAME,
         GroupConfig,
         SnapshotConfig,
@@ -547,7 +562,7 @@ def build_corpus(plan: Plan, *, bundle: str, out_root: Path, built_by: Optional[
 
     if not plan.included and not plan.repos:
         raise CorpusError("no enabled source of this instance has a cache archi.snapshot can check; "
-                          f"left out: {', '.join(sorted(plan.left_out))}")
+                          f"left out: {'; '.join(reason for _, reason in sorted(plan.left_out.items()))}")
     config = SnapshotConfig(
         snapshot=f"raw-corpus-{bundle}",
         groups=tuple(GroupConfig(name=p.group, path=p.directory, collected=_collected(p.directory))
@@ -562,10 +577,20 @@ def build_corpus(plan: Plan, *, bundle: str, out_root: Path, built_by: Optional[
         if plan.included:
             try:
                 lock = build(config, snap, built_by=built_by, tmp_dir=tmp_dir)
+            except BuildRefused as exc:
+                by_group = {source.group: source.registry_key for source in plan.included}
+                details = "\n".join(f"  - {refusal} (registry entry {by_group[refusal.group]!r})"
+                                    for refusal in exc.refusals)
+                raise CorpusError(f"archi.snapshot refused the caches; no snapshot written:\n{details}") from exc
             except SnapshotError as exc:
                 raise CorpusError(f"archi.snapshot refused the caches: {exc}") from exc
             lock_bytes = (snap / LOCK_NAME).read_bytes()
-        repos = [(name, repo, *repo_records(repo, directory, globs)) for name, repo, directory, globs in plan.repos]
+        repos = []
+        for key, repo, directory, globs in plan.repos:
+            try:
+                repos.append((key, repo, *repo_records(repo, directory, globs)))
+            except CorpusError as exc:
+                raise CorpusError(f"registry entry {key!r}: {exc}") from exc
         heads = {repo: head for _, repo, _, head, _ in repos}
         # the snapshot lock's sha; with git-code checkouts, of the lock and their HEADs
         lock_sha = hashlib.sha256(lock_bytes + (json.dumps(heads, sort_keys=True).encode() if heads else b"")
@@ -581,21 +606,25 @@ def build_corpus(plan: Plan, *, bundle: str, out_root: Path, built_by: Optional[
         sources: dict[str, Any] = {}
         for planned in sorted(plan.included, key=lambda p: p.source):
             group_lock = lock["groups"][planned.group]
-            files = read_archive(snap / group_lock["archive"])
-            exploded = explode(planned.group, files, GROUPS[planned.group].archive_dir)
             scope = ""
-            if planned.group == "twiki-eos":
-                prefix = GROUPS[planned.group].archive_dir + "/"
-                kept, scope = twiki_scope({k[len(prefix):]: v for k, v in files.items() if k.startswith(prefix)},
-                                          planned.params)
-                exploded = [r for r in exploded if r.path[len("twiki-eos/"):] in kept]
+            try:
+                files = read_archive(snap / group_lock["archive"])
+                archive_dir = GROUPS[planned.group].archive_dir
+                exploded = explode(planned.group, files, archive_dir)
+                if planned.group == "twiki-eos":
+                    prefix = archive_dir + "/"
+                    kept, scope = twiki_scope({k[len(prefix):]: v for k, v in files.items() if k.startswith(prefix)},
+                                              planned.params)
+                    exploded = [r for r in exploded if r.path[len("twiki-eos/"):] in kept]
+            except (CorpusError, SnapshotError) as exc:
+                raise CorpusError(f"registry entry {planned.registry_key!r}: {exc}") from exc
             table: dict[str, str] = {}
             ambiguous: set[str] = set()
             natural: dict[str, str] = {}
             for record in exploded:
                 target_file = records / record.path
                 if target_file.exists():
-                    raise CorpusError(f"group {planned.group}: two records map to {record.path}")
+                    raise CorpusError(f"registry entry {planned.registry_key!r}: two records map to {record.path}")
                 target_file.parent.mkdir(parents=True, exist_ok=True)
                 target_file.write_bytes(record.data)
                 manifest.append((record.path, hashlib.sha256(record.data).hexdigest()))
@@ -614,6 +643,7 @@ def build_corpus(plan: Plan, *, bundle: str, out_root: Path, built_by: Optional[
                 "natural_key": dict(sorted(natural.items())),
             }
             sources[planned.source] = {
+                "registry_key": planned.registry_key,
                 "group": planned.group,
                 "cache": str(planned.directory),
                 "collected": group_lock["collected"],
@@ -624,11 +654,11 @@ def build_corpus(plan: Plan, *, bundle: str, out_root: Path, built_by: Optional[
             }
         if repos:
             table, ambiguous, natural, skipped = {}, set(), {}, {}
-            for name, repo, exploded, head, left in repos:
+            for key, repo, exploded, head, left in repos:
                 for record in exploded:
                     target_file = records / record.path
                     if target_file.exists():
-                        raise CorpusError(f"git-code: two files map to {record.path}")
+                        raise CorpusError(f"registry entry {key!r}: two Git files map to {record.path}")
                     target_file.parent.mkdir(parents=True, exist_ok=True)
                     target_file.write_bytes(record.data)
                     manifest.append((record.path, hashlib.sha256(record.data).hexdigest()))
@@ -643,9 +673,10 @@ def build_corpus(plan: Plan, *, bundle: str, out_root: Path, built_by: Optional[
                                 "ambiguous": sorted(ambiguous), "natural_key": dict(sorted(natural.items()))}
             sources[GIT_SOURCE] = {
                 "group": "git-code",
-                "registry_sources": sorted({name for name, *_ in repos}),
-                "repos": {repo: {"head": head, "files": len(exploded), "left_out_files": left}
-                          for _, repo, exploded, head, left in repos},
+                "registry_sources": sorted({key.rsplit(".", 1)[-1] for key, *_ in repos}),
+                "registry_keys": sorted(key for key, *_ in repos),
+                "repos": {repo: {"registry_key": key, "head": head, "files": len(exploded), "left_out_files": left}
+                          for key, repo, exploded, head, left in repos},
                 "files": sum(len(exploded) for _, _, exploded, _, _ in repos),
                 "record_count": sum(len(exploded) for _, _, exploded, _, _ in repos),
                 "collected": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
