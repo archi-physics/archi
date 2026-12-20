@@ -12,8 +12,11 @@ from pathlib import Path
 import pytest
 import yaml
 
+from archi.bundles.compose import source_id
+from archi.bundles.manifest import Pack, load_pack
 from archi.evaluation.raw_corpus import (
     CorpusError,
+    GIT_FILES_MODULE,
     build_corpus,
     corpus_root,
     newest_corpus,
@@ -21,6 +24,7 @@ from archi.evaluation.raw_corpus import (
     safe_name,
     verify_corpus,
 )
+from archi.paths import packs_dir
 
 pytestmark = pytest.mark.skipif(shutil.which("zstd") is None, reason="the zstd command is not installed")
 
@@ -158,21 +162,23 @@ def test_the_newest_corpus_is_found_by_its_build_time(built):
 def test_a_cache_the_snapshot_refuses_refuses_the_corpus_and_writes_nothing(tmp_path):
     data = tmp_path / "data"
     registry = write_caches(data)
+    registry["jira.jira"] = registry.pop("jira")
     (data / "jira" / "records.json").write_text(json.dumps([{"summary": "no key"}]))
     plan = plan_sources(registry, data_root=data)
-    with pytest.raises(CorpusError, match="group 'jira' refused"):
+    with pytest.raises(CorpusError, match=r"group 'jira' refused: .*registry entry 'jira\.jira'"):
         build_corpus(plan, bundle="demo", out_root=corpus_root(data, "demo"))
     root = corpus_root(data, "demo")
     assert not root.exists() or list(root.iterdir()) == []
 
 
 def test_an_instance_without_any_cache_source_has_nothing_to_build(tmp_path):
-    plan = plan_sources({"indico_live": registry_entry("archi.sources.indico_live")}, data_root=tmp_path)
-    with pytest.raises(CorpusError, match="no enabled source"):
+    plan = plan_sources({"indico.indico_live": registry_entry("archi.sources.indico_live")}, data_root=tmp_path)
+    with pytest.raises(CorpusError, match=r"no enabled source.*indico\.indico_live"):
         build_corpus(plan, bundle="demo", out_root=tmp_path / "out")
 
 
-def test_the_command_builds_the_corpus_of_an_instance(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("collision", [False, True], ids=["build", "collision"])
+def test_the_command_builds_the_corpus_of_an_instance(tmp_path, monkeypatch, capsys, collision):
     from archi.bundles.cli import main
     from archi.stack.instance import Instance
     from evaluation.test_context import instance_at
@@ -185,16 +191,32 @@ def test_the_command_builds_the_corpus_of_an_instance(tmp_path, monkeypatch, cap
             super().__init__()
 
     inst = instance_at(tmp_path, ["demo"])
-    registry = write_caches(inst.data_root)
+    if collision:
+        registry = {
+            "jira.jira": registry_entry("archi.sources.jira", records_path="jira/records.json"),
+            "other.jira": registry_entry("archi.sources.indico_live"),
+        }
+    else:
+        registry = write_caches(inst.data_root)
+        registry["jira.jira"] = registry.pop("jira")
     inst.deployment_dir.mkdir(parents=True)
     (inst.deployment_dir / "source_registry.yaml").write_text(yaml.safe_dump({"sources": registry}))
     monkeypatch.setattr(Instance, "load", classmethod(lambda cls, d: inst))
     monkeypatch.setattr(agent_mod, "McpToolBox", Endpoint)
+    if collision:
+        assert main(["eval", "--raw-corpus"]) == 2
+        captured = capsys.readouterr()
+        assert "'jira.jira' and 'other.jira' share source name 'jira'" in captured.err
+        assert "packing" not in captured.out
+        assert not corpus_root(inst.data_root, "demo").exists()
+        return
+
     assert main(["eval", "--raw-corpus"]) == 0
     out = capsys.readouterr().out
     corpus = newest_corpus(inst.data_root, "demo")
     assert f"corpus {corpus}" in out and "left out: ops-record" in out
     assert "generation g-1" in out and "coverage: demo: docsite, jira, slurm, tickets; " in out
+    assert "packing docsite, jira.jira, slurm, tickets" in out
     checked = verify_corpus(corpus)
     assert checked.sources.keys() == {"docsite", "jira", "slurm", "tickets"} and checked.generation == "g-1"
 
@@ -257,6 +279,58 @@ def test_the_twiki_pages_are_the_ones_the_instances_reader_keeps(tmp_path):
     assert "ops-record not included" in corpus.coverage
 
 
+@pytest.mark.parametrize("name,first,second", [
+    ("cds", registry_entry("archi.sources.cds"), registry_entry("archi.sources.cds")),
+    ("jira", registry_entry("archi.sources.jira", records_path="first/records.json"),
+     registry_entry("archi.sources.jira", records_path="second/records.json")),
+    ("jira", registry_entry("archi.sources.jira", records_path="jira/records.json"),
+     registry_entry("archi.sources.jira")),
+    ("jira", None, registry_entry("archi.sources.jira", records_path="jira/records.json")),
+    ("repo", registry_entry(GIT_FILES_MODULE, repo_root="first"),
+     registry_entry(GIT_FILES_MODULE, repo_root="second")),
+], ids=["both-left-out", "both-cached", "mixed", "malformed-entry", "git-repos"])
+def test_sources_that_share_a_short_name_report_both_registry_keys(tmp_path, name, first, second):
+    first_key = source_id(Pack(tmp_path, {"name": "a"}), name)
+    second_key = source_id(Pack(tmp_path, {"name": "b"}), name)
+    with pytest.raises(CorpusError) as error:
+        plan_sources({second_key: second, first_key: first}, data_root=tmp_path)
+    assert str(error.value) == f"registry entries {first_key!r} and {second_key!r} share source name {name!r}"
+
+
+@pytest.mark.parametrize("disabled_key", ["a.jira", "z.jira"])
+def test_disabled_entries_do_not_collide_with_a_legacy_short_key(tmp_path, disabled_key):
+    registry = {
+        disabled_key: {**registry_entry("archi.sources.jira"), "enabled": False},
+        "jira": registry_entry("archi.sources.jira", records_path="jira/records.json"),
+    }
+    plan = plan_sources(registry, data_root=tmp_path)
+    assert [(source.source, source.registry_key) for source in plan.included] == [("jira", "jira")]
+    assert "jira" not in plan.left_out
+
+
+def test_an_enabled_source_collides_with_a_legacy_short_key(tmp_path):
+    source = registry_entry("archi.sources.jira", records_path="jira/records.json")
+    with pytest.raises(CorpusError, match=r"'jira' and 'tickets\.jira' share source name 'jira'"):
+        plan_sources({"jira": source, "tickets.jira": source}, data_root=tmp_path)
+
+
+def test_exclusion_diagnostics_keep_the_registry_key_for_malformed_entries(tmp_path):
+    plan = plan_sources({"one.cds": None, "two.jira": {"module": "archi.sources.jira", "params": 42}},
+                        data_root=tmp_path)
+    assert "registry entry 'one.cds' is not a mapping" == plan.left_out["cds"]
+    assert "registry entry 'two.jira' has params that are not a mapping" == plan.left_out["jira"]
+
+
+def test_a_corpus_from_before_registry_key_metadata_can_still_be_verified(built):
+    _, _, corpus = built
+    info_path = corpus.path / "corpus.json"
+    info = json.loads(info_path.read_text())
+    for source in info["sources"].values():
+        del source["registry_key"]
+    info_path.write_text(json.dumps(info))
+    assert verify_corpus(corpus.path).keys()["sources"]["jira"]["lookup"]["DEMO-1"] == "jira/DEMO-1.json"
+
+
 def test_pack_named_registry_sources_are_planned_and_resolved_by_their_source_name(tmp_path):
     """A rendered instance names its sources `<pack>.<source>` (twiki.twiki_eos, cds.cds). The corpus
     plans them by the source name, and keys.json is keyed so that a node's okg provenance
@@ -267,24 +341,36 @@ def test_pack_named_registry_sources_are_planned_and_resolved_by_their_source_na
     dump = data / "twiki-dump"
     dump.mkdir(parents=True)
     (dump / "HIG-19-001.txt").write_text(_topic())
+    twiki_key = source_id(load_pack(packs_dir() / "twiki"), "twiki_eos")
+    cds_key = source_id(load_pack(packs_dir() / "cds"), "cds")
+    indico_key = source_id(load_pack(packs_dir() / "indico"), "indico_live")
+    notes_key = source_id(load_pack(packs_dir() / "analysis-notes"), "analysis_notes")
+    monit_key = source_id(load_pack(packs_dir() / "monit-live"), "monit_sam")
     registry = {
-        "twiki.twiki_eos": registry_entry("archi.sources.twiki", eos_root=str(dump), web_root="CMS",
-                                          physics_filter="true"),
-        "cds.cds": registry_entry("archi.sources.cds"),
-        "indico.indico_live": registry_entry("archi.sources.indico_live"),
-        "analysis-notes.analysis_notes": registry_entry("archi.sources.analysis_notes"),
+        twiki_key: registry_entry("archi.sources.twiki", eos_root=str(dump), web_root="CMS", physics_filter="true"),
+        cds_key: registry_entry("archi.sources.cds"),
+        indico_key: registry_entry("archi.sources.indico_live"),
+        notes_key: registry_entry("archi.sources.analysis_notes"),
+        monit_key: registry_entry("archi.sources.monit"),
     }
     plan = plan_sources(registry, data_root=data)
-    assert [p.source for p in plan.included] == ["twiki_eos"]
-    assert "harvested live" in plan.left_out["cds"] and "fetched live" in plan.left_out["indico_live"]
-    assert "LaTeX" in plan.left_out["analysis_notes"]
+    assert [(p.source, p.registry_key) for p in plan.included] == [("twiki_eos", twiki_key)]
     corpus = build_corpus(plan, bundle="cms-physics", out_root=corpus_root(data, "cms-physics"))
+    assert corpus.sources["twiki_eos"]["registry_key"] == twiki_key
+    for name, key, explanation in [
+        ("cds", cds_key, "harvested live"),
+        ("indico_live", indico_key, "fetched live"),
+        ("analysis_notes", notes_key, "LaTeX"),
+        ("monit_sam", monit_key, "queried live from MONIT"),
+    ]:
+        assert key in corpus.left_out[name] and explanation in corpus.left_out[name]
     keys = json.loads((corpus.path / "keys.json").read_text())
     info = raw_arm.NodeInfo("twiki:CMS:HIG-19-001", "documentation_page", "cms-physics.twiki-eos", {})
     record = raw_arm.record_for(info, keys)
     assert not isinstance(record, str) and record.path == "twiki-eos/HIG-19-001.txt"
     cds = raw_arm.NodeInfo("cds:1", "cds_record", "cms-physics.cds", {})
-    assert raw_arm.record_for(cds, keys).status == "unavailable"
+    excluded = raw_arm.record_for(cds, keys)
+    assert excluded.status == "unavailable" and cds_key in excluded.reason
 
 
 def test_git_code_checkouts_go_in_as_their_tracked_files(tmp_path):
@@ -301,10 +387,12 @@ def test_git_code_checkouts_go_in_as_their_tracked_files(tmp_path):
     (upstream / "untracked.txt").write_text("not committed")
     git(["add", "OWNERS", "logo.png"], upstream)
     git(["commit", "-q", "-m", "owners"], upstream)
+    pack = load_pack(packs_dir() / "git-code")
+    repo_key = source_id(pack, "repo")
+    history_key = source_id(pack, "git_history")
     registry = {
-        "repo": {"module": "okg.substrate.library.sources.git_graph_files", "class": "GitFilesSource",
-                 "params": {"repo": "${repo_name}", "repo_root": str(upstream)}},
-        "git_history": {"module": "okg.substrate.library.sources.git_graph_history", "params": {}},
+        repo_key: registry_entry(GIT_FILES_MODULE, repo="${repo_name}", repo_root=str(upstream)),
+        history_key: registry_entry("okg.substrate.library.sources.git_graph_history"),
     }
     plan = plan_sources(registry, data_root=data, answers={"repo_name": "demo"})
     corpus = build_corpus(plan, bundle="cms-comp-ops", out_root=corpus_root(data, "cms-comp-ops"))
@@ -314,19 +402,23 @@ def test_git_code_checkouts_go_in_as_their_tracked_files(tmp_path):
                      "git-repo/demo/pkg/transfer.py"]
     assert PLANTED not in (corpus.records / "git-repo" / "demo" / "OWNERS").read_text()
     row = corpus.sources["git_repo"]
-    assert row["repos"]["demo"]["left_out_files"]["binary"] == 1 and len(row["repos"]["demo"]["head"]) == 40
+    assert row["registry_sources"] == ["repo"] and row["registry_keys"] == [repo_key]
+    repo = row["repos"]["demo"]
+    assert repo["registry_key"] == repo_key
+    assert repo["left_out_files"]["binary"] == 1 and len(repo["head"]) == 40
     keys = corpus.keys()["sources"]["git_repo"]
     assert keys["lookup"]["demo/pkg/transfer.py"] == "git-repo/demo/pkg/transfer.py"
     assert keys["lookup"]["pkg/transfer.py"] == "git-repo/demo/pkg/transfer.py"
-    assert "commit history" in corpus.left_out["git_history"]
+    assert history_key in corpus.left_out["git_history"] and "commit history" in corpus.left_out["git_history"]
     verify_corpus(corpus.path)
 
 
 def test_a_twiki_source_whose_filter_is_unknown_is_left_out(tmp_path):
-    registry = {"twiki_eos": registry_entry("archi.sources.twiki", eos_root=str(tmp_path),
-                                            physics_filter="${physics_filter}")}
+    registry = {"twiki.twiki_eos": registry_entry("archi.sources.twiki", eos_root=str(tmp_path),
+                                                  physics_filter="${physics_filter}")}
     plan = plan_sources(registry, data_root=tmp_path)
     assert plan.included == [] and "physics_filter" in plan.left_out["twiki_eos"]
+    assert "twiki.twiki_eos" in plan.left_out["twiki_eos"]
 
 
 def test_a_symbolic_link_under_records_is_refused(built, tmp_path):

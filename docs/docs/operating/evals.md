@@ -329,6 +329,12 @@ the start of the snapshot lock's SHA-256:
 | `keys.json` | Per source, the names a node id may give (natural key, node id) mapped to a file, and each file's natural key. |
 | `corpus.json`, `README.md` | The digest, the published generation, the coverage line, the sources, and every source left out with the reason. |
 
+For a cached source, `corpus.json` gives the full `source_registry.yaml` key as
+`registry_key`. The combined Git source lists its entries in `registry_keys`
+and records the `registry_key` for each checkout.
+Corpus lookup uses short source names. If two active entries share a short
+name, corpus building stops and names both registry keys.
+
 **What goes in.**
 
 - A **git-code** checkout goes in as its tracked files at HEAD (`git ls-files`),

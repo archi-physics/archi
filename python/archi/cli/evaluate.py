@@ -470,7 +470,8 @@ def _raw_corpus(args: argparse.Namespace, instance, bundles: list, mcp_url: str 
             answers = {}
         plan = plan_sources(registry, data_root=instance.data_root, answers=answers,
                             deployment_dir=instance.deployment_dir)
-        print(f"archi eval --raw-corpus: {bundle}: packing {', '.join(p.source for p in plan.included) or 'nothing'}")
+        registry_keys = [source.registry_key for source in plan.included] + [key for key, *_ in plan.repos]
+        print(f"archi eval --raw-corpus: {bundle}: packing {', '.join(registry_keys) or 'nothing'}")
         corpus = build_corpus(plan, bundle=bundle, out_root=corpus_root(instance.data_root, bundle),
                               generation=generation)
     except CorpusError as exc:

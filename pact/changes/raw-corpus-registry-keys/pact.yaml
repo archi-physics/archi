@@ -1,0 +1,30 @@
+pact_version: 5
+id: raw-corpus-registry-keys
+title: Identify source registry entries in the raw corpus
+tier: 2
+why: >-
+  The raw corpus uses short source names for record lookup. Two registry entries
+  from different packs can share that name, which can hide an exclusion or make
+  a source appear both included and excluded. The corpus also drops the full key
+  that operators need to find an entry in source_registry.yaml (#869).
+affected_code:
+- python/archi/cli/evaluate.py
+- python/archi/evaluation/raw_corpus.py
+- python/tests/evaluation/test_raw_corpus.py
+- docs/docs/operating/evals.md
+requirements:
+- id: req.raw-corpus-registry-keys.identity
+  statement: >-
+    Reject a repeated short source name before building the corpus and report
+    both full registry keys. Disabled entries do not participate. Report full
+    keys in corpus source metadata and source-specific diagnostics while keeping
+    the short names used for record lookup and exclusion lookup.
+tasks:
+- id: task.raw-corpus-registry-keys.identity
+  requirement: req.raw-corpus-registry-keys.identity
+  verification: >-
+    Run python -m pytest python/tests/evaluation/test_raw_corpus.py -q.
+    Fixtures exercise collisions among cache, excluded, and Git entries,
+    disabled entries, the CLI refusal, and record lookup with keys produced by
+    bundle composition.
+evidence: []
