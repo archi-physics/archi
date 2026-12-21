@@ -111,7 +111,9 @@ and out, wall time and the answer text. `report.md` is the same for reading.
 The [`instance-health`](../library/packs/instance-health.md) automation reads
 every `report.json` under `<data root>/eval/` and raises an issue per bundle
 when the latest run is `execution_failed`, below the threshold, or more than
-`min_drop` below the earlier runs of the same model and question set. Each default run is kept in its own
+`min_drop` below the earlier runs of the same model and question set, and the questions that passed in
+every earlier run and fail now (less those that went the other way) are themselves more than `min_drop` of the
+questions. A few flaky questions that pass only some of the time do not raise it. Each default run is kept in its own
 `<data root>/eval/<bundle>/<UTC stamp>/`, so two runs are enough for a
 trend. A run written with `--out` replaces the report in that directory.
 It does not read [context evals](#context-evals-archi-eval-context): it skips

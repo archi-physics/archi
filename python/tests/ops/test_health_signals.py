@@ -156,11 +156,124 @@ def test_a_passing_run_with_no_history_is_healthy_and_says_the_trend_was_not_jud
 
 
 def test_a_drop_beyond_the_margin_is_a_warning_while_the_threshold_still_holds(tmp_path):
-    runs(tmp_path, 9, 9, 8, 7)  # mean of the three before: 0.87; latest 0.70, still at the threshold of 7
+    runs(tmp_path, 9, 9, 9, 7)  # mean of the three before: 0.90; latest 0.70, still at the threshold of 7
     (problem,), notes = signals.eval_problems(tmp_path)
     assert notes == [] and problem.key == "eval/cern-team" and problem.severity == "warning"
     assert problem.title == "Eval score of cern-team dropped"
-    assert "0.17 below the mean score 0.87 of the 3 earlier run(s)" in problem.detail
+    assert "0.20 below the mean score 0.90 of the 3 earlier run(s)" in problem.detail
+
+
+# --- eval: the paired trend (issue 907) --------------------------------------------------------
+# A report keeps the status of every question, so a drop is judged on the questions that changed for good:
+# those that passed in every earlier run and do not pass now. Questions that pass only some of the time are
+# noise, and a flip in one of them is not a regression.
+
+STEADY = [1] * 8  # eight questions that pass in every run
+
+
+def paired_runs(directory, *flags_per_run, threshold=7):
+    """One run per entry, a day apart; question i of a run passes when the i-th flag of the entry is true."""
+    for day, flags in enumerate(flags_per_run, start=1):
+        write_report(directory, started_at=f"2026-10-{day:02d}T03:00:00Z", sub=f"2026-10-{day:02d}",
+                     statuses=["pass" if flag else "fail" for flag in flags], threshold=threshold)
+
+
+def test_two_flaky_questions_flipping_are_not_a_drop(tmp_path):
+    # q8 and q9 pass only some of the time: 0.9, 0.9, 1.0 before and 0.8 now. The mean drop is 0.13, over 0.1.
+    paired_runs(tmp_path, STEADY + [1, 0], STEADY + [0, 1], STEADY + [1, 1], STEADY + [0, 0])
+    problems, notes = signals.eval_problems(tmp_path)
+    assert problems == []
+    (note,) = notes
+    assert note["signal"] == "eval-trend" and note["reason"].startswith("bundle cern-team: the score fell 0.13")
+    assert "only 0 question(s) passed in every earlier run and do not pass now (none)" in note["reason"]
+    assert "2 question(s) pass only some of the time" in note["reason"]
+
+
+def test_a_steady_loss_of_questions_is_a_warning_that_names_them_with_the_exact_test(tmp_path):
+    paired_runs(tmp_path, [1] * 10, [1] * 10, [1] * 10, [1] * 6 + [0] * 4, threshold=5)
+    (problem,), notes = signals.eval_problems(tmp_path)
+    assert notes == [] and problem.severity == "warning" and problem.title == "Eval score of cern-team dropped"
+    assert "0.40 below the mean score 1.00 of the 3 earlier run(s)" in problem.detail
+    assert ("Paired by question with the 3 earlier run(s): 4 passed in every earlier run and do not pass now "
+            "(q6, q7, q8, q9); 0 failed in every earlier run and pass now (none); exact one-sided sign test "
+            "p = 0.0625. 0 question(s) that passed only some earlier runs are not counted.") in problem.detail
+
+
+def test_questions_won_back_are_set_against_the_ones_lost(tmp_path):
+    # q0, q1, q2 are lost for good, and q9, which always failed, now passes: three lost, one won back
+    paired_runs(tmp_path, [1] * 9 + [0], [1] * 9 + [0], [0, 0, 0] + [1] * 7)
+    (problem,), _ = signals.eval_problems(tmp_path)
+    assert ("3 passed in every earlier run and do not pass now (q0, q1, q2); "
+            "1 failed in every earlier run and pass now (q9); exact one-sided sign test p = 0.3125.") in problem.detail
+
+
+def test_the_paired_rule_only_confirms_a_drop_it_never_adds_one(tmp_path):
+    paired_runs(tmp_path, [1] * 9 + [0], [1] * 9 + [0], [1] * 8 + [0, 0])
+    assert signals.eval_problems(tmp_path) == ([], [])  # 0.9 -> 0.8 is exactly the default margin
+
+
+def test_a_threshold_failure_is_an_error_even_when_the_drop_is_only_flaky_questions(tmp_path):
+    paired_runs(tmp_path, STEADY + [1, 0], STEADY + [0, 1], STEADY + [1, 1], STEADY + [0, 0], threshold=9)
+    (problem,), notes = signals.eval_problems(tmp_path)
+    assert problem.severity == "error" and "threshold of 9" in problem.detail
+    assert "below the mean score" not in problem.detail
+    assert [n["signal"] for n in notes] == ["eval-trend"]
+
+
+def test_with_one_earlier_run_a_flip_cannot_be_told_from_noise_so_the_score_drop_decides(tmp_path):
+    paired_runs(tmp_path, [1] * 10, [1] * 8 + [0, 0])
+    (problem,), notes = signals.eval_problems(tmp_path)
+    assert notes == [] and problem.severity == "warning" and "0.20 below the mean score 1.00" in problem.detail
+    assert "Paired by question" not in problem.detail  # too few earlier runs to pair
+
+
+def test_a_run_whose_questions_do_not_match_its_own_summary_is_not_paired(tmp_path):
+    paired_runs(tmp_path, STEADY + [1, 0], STEADY + [0, 1], STEADY + [1, 1], threshold=5)
+    latest = write_report(tmp_path, started_at="2026-10-04T03:00:00Z", sub="2026-10-04", statuses=scored(7),
+                          threshold=5)
+    report = json.loads(latest.read_text())
+    report["passed"] = 6  # the summary and the question list disagree, so only the summary is believed
+    latest.write_text(json.dumps(report))
+    (problem,), _ = signals.eval_problems(tmp_path)
+    assert problem.severity == "warning" and "0.33 below the mean score 0.93" in problem.detail
+    assert "Paired by question" not in problem.detail
+
+
+def test_a_run_needs_distinct_question_ids_and_matching_counts_to_be_paired():
+    def run(ids, passed_ids, passed):
+        return signals.EvalRun(bundle="b", model="m", started_at="t", started=NOW, status="passed", passed=passed,
+                               total=len(ids), threshold=1, error=None, path="p", question_ids=tuple(ids),
+                               passed_questions=tuple(passed_ids))
+
+    assert run(["a", "b"], ["a"], 1).has_outcomes
+    assert not run(["a", "a"], ["a"], 1).has_outcomes  # one id twice: which question passed?
+    assert not run(["a", "b"], ["a"], 2).has_outcomes  # the summary says two passed, the questions say one
+
+
+def test_a_gradual_slide_of_one_steady_question_is_inside_the_margin(tmp_path):
+    runs(tmp_path, 9, 9, 8, 7)  # 0.87 -> 0.70, but only q7 passed in every earlier run and fails now (q8 is half)
+    problems, notes = signals.eval_problems(tmp_path)
+    assert problems == [] and [n["signal"] for n in notes] == ["eval-trend"]
+    assert "only 1 question(s) passed in every earlier run and do not pass now (q7)" in notes[0]["reason"]
+    assert "1 question(s) pass only some of the time" in notes[0]["reason"]
+
+
+def test_questions_that_could_not_be_asked_are_not_counted_as_regressions(tmp_path):
+    paired_runs(tmp_path, [1] * 10, [1] * 10, [1] * 10, threshold=5)
+    write_report(tmp_path, started_at="2026-10-26T03:00:00Z", threshold=5,
+                 statuses=["pass"] * 6 + ["execution_failed"] * 2 + ["fail"] * 2)
+    (problem,), _ = signals.eval_problems(tmp_path)
+    assert problem.severity == "warning"
+    assert "2 passed in every earlier run and do not pass now (q8, q9)" in problem.detail  # not q6 and q7
+    assert "could not be asked" in problem.detail and "q6, q7" in problem.detail
+
+
+def test_the_sign_test_is_exact():
+    assert signals.sign_test_p(0, 0) == 1.0 and signals.sign_test_p(0, 5) == 1.0
+    assert signals.sign_test_p(1, 0) == 0.5
+    assert signals.sign_test_p(5, 0) == 1 / 32
+    assert signals.sign_test_p(3, 1) == 5 / 16  # P(X >= 3) for X ~ Binomial(4, 1/2): (4 + 1) / 16
+    assert signals.sign_test_p(4, 4) == 163 / 256
 
 
 def test_below_threshold_and_dropped_is_one_error_that_says_both(tmp_path):

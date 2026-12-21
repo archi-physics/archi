@@ -18,6 +18,7 @@ Every reader is a parameter, so tests give it data and the lab gives it the real
 from __future__ import annotations
 
 import json
+import math
 import statistics
 import subprocess
 import sys
@@ -203,10 +204,23 @@ class EvalRun:
     failed_questions: tuple[str, ...] = ()
     smoke_file: Optional[str] = None
     prompt_hash: Optional[str] = None
+    #: the question ids that ended `pass`, in order. Together with `question_ids` this is the per-question
+    #: record the paired trend reads; see `has_outcomes`
+    passed_questions: tuple[str, ...] = ()
 
     @property
     def score(self) -> float:
         return self.passed / self.total
+
+    @property
+    def has_outcomes(self) -> bool:
+        """Whether the per-question record agrees with the run's own summary, so it can be paired.
+
+        True when every question id is distinct and the questions that passed number `passed`, out of `total`.
+        A report whose summary and question list disagree is not paired (the trend falls back to the score).
+        """
+        return (len(set(self.question_ids)) == len(self.question_ids) == self.total
+                and len(self.passed_questions) == self.passed)
 
     def same_set_as(self, other: "EvalRun") -> bool:
         """Whether `other` asked the same questions against the same threshold, so their scores compare.
@@ -279,6 +293,7 @@ def read_eval_runs(directory: Path) -> list[EvalRun]:
                 question_ids=ids,
                 failed_questions=tuple(q["id"] for q in questions if _text(q, "status") == "execution_failed"),
                 smoke_file=data.get("smoke_file") or None, prompt_hash=data.get("prompt_hash") or None,
+                passed_questions=tuple(q["id"] for q in questions if _text(q, "status") == "pass"),
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError(f"{rel} under {directory}: not a usable eval report ({exc})") from exc
@@ -304,6 +319,64 @@ def _count(data: Mapping[str, Any], name: str) -> int:
     return value
 
 
+#: the fewest earlier comparable runs the paired trend needs: with one, a question that flips cannot be told
+#: from one that is flaky, so the score drop alone is judged (`eval.min_drop`)
+MIN_PAIRED_BASELINE = 2
+
+
+@dataclass(frozen=True)
+class PairedTrend:
+    """The latest eval run paired, question by question, with the earlier comparable runs.
+
+    A question is *steady* when it ended the same way in every earlier run. Only steady questions say anything
+    about a change: one that passed some earlier runs and failed others is flaky, and its flip in the latest
+    run is what noise looks like.
+    """
+
+    baseline: int  #: how many earlier runs were paired
+    regressed: tuple[str, ...]  #: passed in every earlier run, did not pass in the latest
+    recovered: tuple[str, ...]  #: failed in every earlier run, passed in the latest
+    flaky: int  #: questions that did not end the same way in every earlier run
+
+    @property
+    def net(self) -> int:
+        """Steady questions lost, less steady questions won back."""
+        return len(self.regressed) - len(self.recovered)
+
+    @property
+    def p_value(self) -> float:
+        """Exact one-sided sign (McNemar) p-value of that many regressions against recoveries."""
+        return sign_test_p(len(self.regressed), len(self.recovered))
+
+
+def sign_test_p(regressed: int, recovered: int) -> float:
+    """P(at least `regressed` of the `regressed + recovered` changed questions went the bad way) if a change
+    in either direction were equally likely: the exact one-sided McNemar test, from `math.comb` alone."""
+    changed = regressed + recovered
+    if regressed <= 0:
+        return 1.0
+    return sum(math.comb(changed, k) for k in range(regressed, changed + 1)) / 2 ** changed
+
+
+def paired_trend(latest: EvalRun, earlier: Sequence[EvalRun]) -> Optional[PairedTrend]:
+    """Pair `latest` with `earlier` (runs of the same model and question set), or None when it cannot be done:
+    fewer than `MIN_PAIRED_BASELINE` earlier runs, or a run without a usable per-question record.
+
+    A question of the latest run that could not be asked (`execution_failed`) is neither a regression nor a
+    recovery: the issue names such questions on their own.
+    """
+    if len(earlier) < MIN_PAIRED_BASELINE or not latest.has_outcomes or not all(r.has_outcomes for r in earlier):
+        return None
+    now_passing = set(latest.passed_questions)
+    asked = set(latest.question_ids) - set(latest.failed_questions)
+    always_passed = set.intersection(*(set(r.passed_questions) for r in earlier))
+    ever_passed = set.union(*(set(r.passed_questions) for r in earlier))
+    regressed = tuple(q for q in latest.question_ids if q in always_passed and q in asked and q not in now_passing)
+    recovered = tuple(q for q in latest.question_ids if q not in ever_passed and q in now_passing)
+    return PairedTrend(baseline=len(earlier), regressed=regressed, recovered=recovered,
+                       flaky=len(ever_passed - always_passed))
+
+
 def eval_problems(directory: Path | str, *, bundles: Optional[Callable[[], Iterable[str]]] = None,
                   min_drop: float = 0.1, history: int = 3, now: Optional[datetime] = None,
                   max_age_days: float = 14.0) -> tuple[list[Problem], list[dict[str, str]]]:
@@ -317,10 +390,15 @@ def eval_problems(directory: Path | str, *, bundles: Optional[Callable[[], Itera
       no score is judged (an error);
     - it passed fewer questions than the bundle's threshold (an error);
     - its score (passed / total) is more than `min_drop` below the mean score of up to `history` earlier
-      comparable runs (a warning while it still meets the threshold). Comparable: same model, same question
-      set (`EvalRun.same_set_as`), and every question executed. A run in which any question ended
-      `execution_failed` is never a baseline, and the issue names such questions in the latest run, so a
-      model or endpoint failure does not read as wrong answers.
+      comparable runs (a warning while it still meets the threshold) and, when the runs can be paired
+      question by question (`paired_trend`), the questions that passed in every earlier run and do not pass now,
+      less those that failed in every earlier run and pass now, are themselves more than `min_drop` of the
+      questions. So a few flaky questions that pass only some of the time cannot raise the warning on their
+      own. With fewer than `MIN_PAIRED_BASELINE` earlier runs, or no usable per-question record, the score drop
+      alone is judged, as before. Comparable: same model, same question set (`EvalRun.same_set_as`), and
+      every question executed. A run in which any question ended `execution_failed` is never a baseline, and
+      the issue names such questions in the latest run, so a model or endpoint failure does not read as wrong
+      answers.
 
     Skip notes are `{"signal", "reason"}`, informational. `eval`: there is no report at all, so the signal
     is not judged. `eval-trend`: a bundle has no comparable earlier run; its threshold is still judged.
@@ -378,6 +456,15 @@ def eval_problems(directory: Path | str, *, bundles: Optional[Callable[[], Itera
                 "question executed, to compare with; only the threshold was judged (`archi eval` keeps "
                 f"each default run under {directory}/{bundle}/; a run written with `--out` replaces its report)")})
         dropped = drop is not None and drop[1] > min_drop
+        paired = paired_trend(latest, earlier) if dropped else None
+        if dropped and paired is not None and round(paired.net / latest.total, 9) <= min_drop:
+            dropped = False
+            notes.append({"signal": "eval-trend", "reason": (
+                f"bundle {bundle}: the score fell {drop[1]:.2f} below the mean {drop[0]:.2f} of the {len(earlier)} "
+                f"earlier run(s), but only {len(paired.regressed)} question(s) passed in every earlier run and do "
+                f"not pass now ({', '.join(paired.regressed) or 'none'}), and {len(paired.recovered)} won back; "
+                f"{paired.flaky} question(s) pass only some of the time. Not judged a drop: that is within the "
+                f"allowed {min_drop:g} (`eval.min_drop`) once flaky questions are set aside")})
         if not (below or dropped):
             continue
         lines = [f"{head} passed {latest.passed} of {latest.total} questions (score {latest.score:.2f}).", ""]
@@ -387,6 +474,13 @@ def eval_problems(directory: Path | str, *, bundles: Optional[Callable[[], Itera
             lines.append(f"- That is {drop[1]:.2f} below the mean score {drop[0]:.2f} of the {len(earlier)} earlier "
                          f"run(s) of the same model and question set; the allowed drop is {min_drop:g} "
                          "(`eval.min_drop`).")
+            if paired is not None:
+                lines.append(f"- Paired by question with the {paired.baseline} earlier run(s): "
+                             f"{len(paired.regressed)} passed in every earlier run and do not pass now "
+                             f"({', '.join(paired.regressed) or 'none'}); {len(paired.recovered)} failed in every "
+                             f"earlier run and pass now ({', '.join(paired.recovered) or 'none'}); exact one-sided "
+                             f"sign test p = {paired.p_value:.4f}. {paired.flaky} question(s) that passed only some "
+                             "earlier runs are not counted.")
         if latest.failed_questions:
             lines.append(f"- {len(latest.failed_questions)} of the {latest.total} questions could not be asked "
                          f"(`execution_failed`: {', '.join(latest.failed_questions)}). They count as not passed, "
