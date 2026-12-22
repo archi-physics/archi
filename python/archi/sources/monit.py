@@ -316,7 +316,7 @@ from okg.deployment import (
     ConnectorRun,
 )
 
-from archi.sources._sdk_adapter import ReaderAdapter
+from archi.sources._sdk_adapter import ReaderAdapter, emit_targets
 from archi.auth.cache import (
     cache_or_forced_live_change_probe,
     load_json,
@@ -1408,7 +1408,7 @@ def _monit_change_probe(source: Any) -> Any:
     return cache_or_forced_live_change_probe(
         cache_paths=source.cache_paths,
         config=config,
-        emit_targets=source.__class__,
+        emit_targets=emit_targets(source.__class__),
         base=source.base,
     )
 

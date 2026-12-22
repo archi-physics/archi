@@ -33,7 +33,7 @@ from okg.deployment import (
 )
 
 from archi.sources._run_modes import COMPLETED_SCOPE_RUN_MODES
-from archi.sources._sdk_adapter import ReaderAdapter
+from archi.sources._sdk_adapter import ReaderAdapter, emit_targets
 
 #: Physics Analysis Groups. Codes are the ones that appear in analysis
 #: note ids, CDS report numbers and TWiki topic names.
@@ -103,7 +103,7 @@ class PhysicsVocabularySource:
         self.change_probe = ContentHashProbe(
             content_items=self._probe_content_items,
             config={"pags": len(PAGS), "pogs": len(POGS)},
-            emit_targets=PhysicsVocabularySource,
+            emit_targets=emit_targets(PhysicsVocabularySource),
         )
 
     def _probe_content_items(self) -> list[tuple[str, Any]]:

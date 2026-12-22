@@ -23,6 +23,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Sequence
@@ -40,7 +41,9 @@ from archi.auth.cache import (
     content_hash_change_probe,
     resolve_repo_path,
 )
+from archi.enrichment import anonymizer
 from archi.enrichment.anonymizer import redact_email_addresses
+from archi.sources._sdk_adapter import emit_targets
 from archi.sources._cache_report import (
     CacheUnusable,
     read_cache_json,
@@ -162,7 +165,7 @@ class CacheSource:
         self.change_probe = probe(
             cache_paths=self.cache_paths,
             config={"records_path": records_path, "meta_path": meta_path, **dict(config or {})},
-            emit_targets=type(self),
+            emit_targets=emit_targets(type(self), sys.modules[__name__], anonymizer),
             base=base,
         )
 

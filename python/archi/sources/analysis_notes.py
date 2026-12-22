@@ -74,7 +74,8 @@ from archi.sources._an_parse import (
     read_text,
     twiki_node_id,
 )
-from archi.sources._sdk_adapter import ReaderAdapter
+from archi.sources import _an_parse
+from archi.sources._sdk_adapter import ReaderAdapter, emit_targets
 
 DEFAULT_CHUNKER_NAME = "archi.an_section.v1"
 #: Deliberately the same window archi's TWiki reader uses
@@ -195,7 +196,7 @@ class AnalysisNoteSource:
                 "twiki_physics_filter": self.twiki_physics_filter,
                 "min_notes": self.min_notes,
             },
-            emit_targets=AnalysisNoteSource,
+            emit_targets=emit_targets(AnalysisNoteSource, _an_parse),
         )
 
     # ── probe ──────────────────────────────────────────────────────────

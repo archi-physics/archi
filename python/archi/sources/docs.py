@@ -302,7 +302,7 @@ from archi.sources._cache_report import (
     unusable_cache_preflight,
     unusable_cache_run,
 )
-from archi.sources._sdk_adapter import ReaderAdapter
+from archi.sources._sdk_adapter import ReaderAdapter, emit_targets
 from archi.auth.cache import (
     cache_or_forced_live_change_probe,
     content_hash,
@@ -415,7 +415,7 @@ class DocumentationSource:
         self.change_probe = content_hash_change_probe(
             cache_paths=self.cache_paths,
             config={"records_path": self.records_path},
-            emit_targets=DocumentationSource,
+            emit_targets=emit_targets(DocumentationSource),
             base=base,
         )
 
@@ -580,7 +580,7 @@ class SSOCookieDocsSource(DocumentationSource):
                 "cookie_file_env": self.cookie_file_env,
                 "max_pages": self.max_pages,
             },
-            emit_targets=SSOCookieDocsSource,
+            emit_targets=emit_targets(SSOCookieDocsSource),
             base=base,
         )
 

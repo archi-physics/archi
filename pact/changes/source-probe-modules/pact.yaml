@@ -1,0 +1,31 @@
+pact_version: 5
+id: source-probe-modules
+title: Include module-level fact builders in source change probes
+tier: 2
+why: >-
+  A reader can skip unchanged input after an upgrade even when a helper
+  outside its class would now produce different facts (#772). Including
+  the module in the probe causes one refresh on upgrade for affected readers.
+affected_code:
+- python/archi/sources/
+- python/tests/test_bundle_source_adapters.py
+- python/tests/sources/test_cmssw.py
+- python/tests/sources/test_indico_live.py
+- python/tests/sources/test_jira_comments.py
+- CHANGELOG.md
+requirements:
+- id: req.source-probe-modules.refresh
+  statement: >-
+    Fingerprint each Archi reader class, its module and shared fact builders
+    so a helper change refreshes unchanged input once. Keep existing probe
+    kinds and fact output unchanged.
+tasks:
+- id: task.source-probe-modules.refresh
+  requirement: req.source-probe-modules.refresh
+  verification: >-
+    Run python -m pytest python/tests/test_bundle_source_adapters.py
+    python/tests/sources/test_cmssw.py python/tests/sources/test_indico_live.py
+    python/tests/sources/test_jira_comments.py -q.
+    Exercise the shipped reader adapters and simulate a CMSSW module edit
+    with a fixed releases map, class and configuration.
+evidence: []

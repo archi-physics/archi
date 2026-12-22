@@ -96,7 +96,7 @@ from archi.sources._cache_report import (
     unusable_cache_preflight,
     unusable_cache_run,
 )
-from archi.sources._sdk_adapter import ReaderAdapter
+from archi.sources._sdk_adapter import ReaderAdapter, emit_targets
 
 _TAG_RE = re.compile(r"<[^>]+>")
 _WHITESPACE_RE = re.compile(r"\s+")
@@ -178,7 +178,7 @@ class IndicoSource:
         self.change_probe = content_hash_change_probe(
             cache_paths=self.cache_paths,
             config={"records_path": self.records_path},
-            emit_targets=IndicoSource,
+            emit_targets=emit_targets(IndicoSource),
             base=base,
         )
 

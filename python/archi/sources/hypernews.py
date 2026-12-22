@@ -109,7 +109,8 @@ from okg.deployment import file_preflight
 
 from archi.auth.cache import load_json, resolve_repo_path
 from archi.auth.cookies import looks_like_login_page
-from archi.sources._sdk_adapter import ReaderAdapter
+from archi.sources import docs
+from archi.sources._sdk_adapter import ReaderAdapter, emit_targets
 from archi.sources._cache_report import skipped_items_status
 from archi.sources.docs import (
     _chunks,
@@ -215,7 +216,7 @@ class HyperNewsSource:
                 "jira_records_path": self.jira_records_path,
                 "services_path": self.services_path,
             },
-            emit_targets=HyperNewsSource,
+            emit_targets=emit_targets(HyperNewsSource, docs),
         )
 
     def _probe_version(self) -> str:

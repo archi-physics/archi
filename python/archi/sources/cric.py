@@ -165,7 +165,7 @@ from archi.sources._cache_report import (
     unusable_cache_preflight,
     unusable_cache_run,
 )
-from archi.sources._sdk_adapter import ReaderAdapter
+from archi.sources._sdk_adapter import ReaderAdapter, emit_targets
 
 _TIER_MAP = {0: "T0", 1: "T1", 2: "T2", 3: "T3"}
 _NODE_ID_PREFIX = {
@@ -222,7 +222,7 @@ class CRICSource:
         self.change_probe = content_hash_change_probe(
             cache_paths=self.cache_paths,
             config={"cache_paths": self.cache_paths},
-            emit_targets=CRICSource,
+            emit_targets=emit_targets(CRICSource),
             base=base,
         )
 
@@ -766,7 +766,7 @@ class CRICCoreSource:
         self.change_probe = content_hash_change_probe(
             cache_paths=self.cache_paths,
             config={"cache_paths": self.cache_paths},
-            emit_targets=CRICCoreSource,
+            emit_targets=emit_targets(CRICCoreSource),
             base=base,
         )
 

@@ -91,7 +91,8 @@ from archi.sources._run_modes import (
     RELEASE_RUN_MODES,
     input_content_checkpoint,
 )
-from archi.sources._sdk_adapter import ReaderAdapter
+from archi.sources import cmssw
+from archi.sources._sdk_adapter import ReaderAdapter, emit_targets
 from archi.sources.cmssw import release_kind
 
 _GT_VERSION_RE = re.compile(r"_v(\d+)$")
@@ -143,7 +144,7 @@ class CondDBGlobalTagSource:
                 "records_path": self.records_path,
                 "cmssw_records_path": self.cmssw_records_path,
             },
-            emit_targets=CondDBGlobalTagSource,
+            emit_targets=emit_targets(CondDBGlobalTagSource, cmssw),
             base=base,
         )
 

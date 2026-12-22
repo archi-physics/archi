@@ -4,6 +4,12 @@ All notable changes to `archi-kb` (import name `archi`). Numbers like #786
 are pull requests on `archi-physics/archi`. The v2 line (`v2.x` tags, branch
 `v2` after the cutover) is not covered here.
 
+## Unreleased
+
+- Source change probes now track the helper code that builds records (#772).
+  Affected sources will process their input once after upgrade, even if the
+  input is unchanged. Subsequent runs can skip unchanged data as usual.
+
 ## 3.0.2
 
 One command installs Archi, on AKMON 0.6.0 instead of 0.4.0. See the
