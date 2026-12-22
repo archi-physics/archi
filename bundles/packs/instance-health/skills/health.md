@@ -12,7 +12,10 @@ The `instance-health` automation watches this instance. It runs on a schedule (h
   Per bundle, the latest run is a problem (`eval/<bundle>`) when it ended `execution_failed` (the run could not
   ask the instance: a failed signal, not a low score), when it is below the bundle's threshold, or when its
   score fell more than `eval.min_drop` (default 0.1) below the mean of up to three earlier runs of the same
-  model and the same question set. An earlier run that ended `execution_failed`, or in which any question did,
+  model and the same question set, and, with at least two earlier runs, the questions that passed in every
+  earlier run and fail now (less those that failed in every earlier run and pass now) are more than
+  `eval.min_drop` of the questions too: questions that pass only some of the time are not a drop. The issue
+  names those questions and gives the exact one-sided sign test. An earlier run that ended `execution_failed`, or in which any question did,
   is left out of that mean. Questions of the latest run that could not be asked are named in the issue: they
   are a model or endpoint failure, not wrong answers.
 - With no report, eval is skipped, and the proposal says so. When the latest run has no earlier run to compare

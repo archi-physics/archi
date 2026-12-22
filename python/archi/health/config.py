@@ -20,7 +20,7 @@
           include_warnings: false       # doctor `warn` results are problems too
           error_rate: {window_hours: 24, min_decisions: 3, max_rate: 0.5}
           eval:
-            min_drop: 0.1               # a drop in score (passed / total) larger than this is a problem
+            min_drop: 0.1               # a drop in score (passed / total) larger than this is a problem (with 2+ earlier runs, steady questions only)
             reports_dir: null           # default <data root>/eval, where `archi eval` writes; relative = from the instance
             max_age_days: 14            # a newest run older than this is noted in the proposal (not an issue)
 
