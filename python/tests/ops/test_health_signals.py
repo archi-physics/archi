@@ -268,6 +268,79 @@ def test_questions_that_could_not_be_asked_are_not_counted_as_regressions(tmp_pa
     assert "could not be asked" in problem.detail and "q6, q7" in problem.detail
 
 
+# The 10 cern-team runs bernardorubio posted on issue 907: one row per question, one column per run r0..r9,
+# R right and W wrong. Scores 8, 6, 6, 7, 8, 7, 6, 6, 6, 7. fts3-level, fts3-site-control and fts3-features
+# pass only some of the time; workshop-opensearch and workshop-vision-language fail every run.
+CERN_TEAM_RUNS = {
+    "fts3-what-is": "RRRRRRRRRR",
+    "fts3-level": "RRRRRRRWRR",
+    "fts3-version": "RRRRRRRRRR",
+    "fts3-site-control": "RWWRRRWRWR",
+    "fts3-features": "RWWWRWWWWW",
+    "rucio-moved": "RRRRRRRRRR",
+    "workshop-what": "RRRRRRRRRR",
+    "workshop-dates": "RRRRRRRRRR",
+    "workshop-opensearch": "WWWWWWWWWW",
+    "workshop-vision-language": "WWWWWWWWWW",
+}
+
+
+def cern_team_runs(directory, runs, *, threshold, lost=()):
+    """Write the given runs (indices into r0..r9) in order, a day apart; `lost` fail in the last one."""
+    for i, run in enumerate(runs):
+        statuses = []
+        for question, row in CERN_TEAM_RUNS.items():
+            failed = row[run] == "W" or (i == len(runs) - 1 and question in lost)
+            statuses.append("fail" if failed else "pass")
+        path = write_report(directory, started_at=f"2026-12-{i + 1:02d}T03:00:00Z", sub=f"r{i}",
+                            statuses=statuses, threshold=threshold, model="qwen3:4b")
+        report = json.loads(path.read_text())
+        for question, name in zip(report["questions"], CERN_TEAM_RUNS):
+            question["id"] = name
+        path.write_text(json.dumps(report))
+
+
+def trend_outcome(directory):
+    """'drop' when the trend warning fired, 'noise' when a drop was set aside as flaky, else 'quiet'."""
+    problems, notes = signals.eval_problems(directory)
+    if any("below the mean score" in p.detail for p in problems):
+        return "drop"
+    return "noise" if any("Not judged a drop" in n["reason"] for n in notes) else "quiet"
+
+
+def test_the_ten_cern_team_runs_of_issue_907_raise_no_paired_trend_warning(tmp_path):
+    # threshold 0 so that only the trend is judged: at the bundle's 7 the 6/10 runs are threshold errors
+    sequences = ([list(range(k + 1)) for k in range(1, 10)]  # prefixes r0..rk
+                 + [list(range(s, s + 4)) for s in range(7)]  # 4 consecutive runs: 3 earlier and the latest
+                 + [list(range(s, s + 3)) for s in range(8)]  # 3 consecutive runs
+                 + [[s, s + 1] for s in range(9)])  # consecutive pairs
+    outcomes = {}
+    for n, runs in enumerate(sequences):
+        cern_team_runs(tmp_path / f"s{n}", runs, threshold=0)
+        outcomes[tuple(runs)] = trend_outcome(tmp_path / f"s{n}")
+    # with one earlier run the score drop alone decides, as before: r0 (8/10) to r1 (6/10) warns
+    assert {runs for runs, outcome in outcomes.items() if outcome == "drop"} == {(0, 1)}
+    # r6 (6/10) after r3, r4, r5 (or r4, r5) drops past min_drop, but only flaky questions moved
+    assert {runs for runs, outcome in outcomes.items() if outcome == "noise"} == {
+        tuple(range(7)), (3, 4, 5, 6), (4, 5, 6)}
+
+
+def test_losing_the_steady_cern_team_questions_is_still_a_trend_warning(tmp_path):
+    steady = ("rucio-moved", "workshop-what", "fts3-what-is")
+    cern_team_runs(tmp_path / "three", list(range(10)), threshold=0, lost=steady)  # r9 again, 3 steady lost
+    (problem,), notes = signals.eval_problems(tmp_path / "three")
+    assert notes == [] and problem.severity == "warning"
+    assert ("3 passed in every earlier run and do not pass now (fts3-what-is, rucio-moved, workshop-what)"
+            in problem.detail)
+    cern_team_runs(tmp_path / "two", [0, 3, 4, 5], threshold=0, lost=steady[:2])  # r5 again, 2 steady lost
+    (problem,), _ = signals.eval_problems(tmp_path / "two")
+    assert problem.severity == "warning"
+    assert "2 passed in every earlier run and do not pass now (rucio-moved, workshop-what)" in problem.detail
+    cern_team_runs(tmp_path / "real", list(range(10)), threshold=7, lost=steady)  # the bundle's threshold
+    (problem,), _ = signals.eval_problems(tmp_path / "real")
+    assert problem.severity == "error" and "below the bundle's threshold of 7" in problem.detail
+
+
 def test_the_sign_test_is_exact():
     assert signals.sign_test_p(0, 0) == 1.0 and signals.sign_test_p(0, 5) == 1.0
     assert signals.sign_test_p(1, 0) == 0.5
