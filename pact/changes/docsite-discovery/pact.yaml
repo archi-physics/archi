@@ -1,0 +1,42 @@
+pact_version: 5
+id: docsite-discovery
+title: Discover documentation pages from sitemaps and bounded crawls
+tier: 1
+why: |
+  Manual lists omit documentation as sites grow. Let operators discover
+  public pages while preserving explicit URL lists and protecting existing
+  records when discovery is incomplete. Tracks archi-physics/archi#775.
+affected_code:
+- docs/docs/operating/commands.md
+- bundles/packs/docsite/questions.yaml
+- docs/docs/library/packs/docsite.md
+- python/archi/downloaders/static_docs.py
+- python/tests/downloaders/test_downloader_static_docs.py
+- python/tests/downloaders/test_docsite_discovery.py
+requirements:
+- id: req.docsite-discovery.main
+  statement: |
+    Support opt-in discovery alongside existing explicit lists.
+    Acceptance:
+    - acc.docsite-discovery.sitemap: Read a public XML urlset, deduplicate
+      pages, enforce same-origin URLs and apply path filters before the
+      page limit. [evidence: executed_test]
+    - acc.docsite-discovery.crawl: Bound same-site link traversal by
+      depth and page count on a synthetic local site. [evidence: executed_test]
+    - acc.docsite-discovery.scope: Preserve stable IDs and unrelated records.
+      Retract removed pages only for a successfully completed discovery
+      scope. Failed or partial runs must not trigger retractions. [evidence: executed_test]
+tasks:
+- id: task.docsite-discovery.deliver
+  requirement: req.docsite-discovery.main
+  verification: |
+    Test explicit URLs, duplicate locations, filters, limits, invalid input,
+    link cycles, stable IDs and completed versus incomplete refreshes.
+    Update pack configuration, examples and quickstart. For staging, compare
+    page count and ingestion time with the manual list, record cap exclusions
+    and provide five questions answered using newly discovered pages with
+    supporting calls.
+    Test plan:
+    - python/tests [evidence: pytest]
+evidence: []
+decisions: []

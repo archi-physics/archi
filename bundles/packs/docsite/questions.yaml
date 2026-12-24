@@ -1,15 +1,27 @@
 init_questions:
   - id: urls
-    prompt: Documentation pages to cache, comma-separated public URLs
+    prompt: Documentation pages (comma-separated URLs, sitemap:URL or crawl:URL)
     type: string
     required: false
     default: "https://fts3-docs.web.cern.ch/fts3-docs/,https://rucio.readthedocs.io/en/latest/"
     description: |
-      The public documentation pages `archi init` downloads into the records
-      cache before the first ingest (one record per page; links are not
-      followed). The default is two small public CERN-developed sites, the
-      FTS3 and Rucio documentation, so a bare install has something to
-      answer from. Replace it with your own pages; every one must be
-      reachable, or the install stops with the page named. To cache the
-      packaged manifest's other targets, or to refresh later, run
-      `python -m archi.downloaders.static_docs`.
+      Press Enter for the FTS3 and Rucio documentation pages. A list
+      downloads only the pages you name. For discovery, enter one value
+      such as sitemap:https://docs.example.org/sitemap.xml or
+      crawl:https://docs.example.org/guide/. Use a public XML urlset or
+      an HTML starting page. Discovery stays on the same origin and
+      refuses redirects. Crawls follow links up to two levels deep.
+      Discovery stops without replacing the cache if more than 100 pages
+      are needed or a selected page fails.
+
+      To refresh the same selection, set ARCHI_DATA_ROOT to the instance
+      data directory and run the matching command with your own URL:
+
+          python -m archi.downloaders.static_docs --sitemap https://docs.example.org/sitemap.xml
+          python -m archi.downloaders.static_docs --crawl https://docs.example.org/guide/
+
+      Use --max-pages to change the limit, --max-depth for crawl depth,
+      and --include '/guide/*' or --exclude '/guide/old/*' for path filters.
+      Changing filters or depth starts a separate selection. Refresh the
+      original selection to remove pages that disappeared from it. Pages
+      still owned by other selections or added manually remain cached.

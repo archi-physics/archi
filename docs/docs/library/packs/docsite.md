@@ -29,7 +29,7 @@ Add it to an instance with `archi add docsite`.
 
 | Id | Type | Required | Default | Prompt |
 |---|---|---|---|---|
-| `urls` | `string` | no | `https://fts3-docs.web.cern.ch/fts3-docs/,https://rucio.readthedocs.io/en/latest/` | Documentation pages to cache, comma-separated public URLs |
+| `urls` | `string` | no | `https://fts3-docs.web.cern.ch/fts3-docs/,https://rucio.readthedocs.io/en/latest/` | Documentation pages (comma-separated URLs, sitemap:URL or crawl:URL) |
 
 ## Credentials
 
