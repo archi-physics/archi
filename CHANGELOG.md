@@ -4,6 +4,19 @@ All notable changes to `archi-kb` (import name `archi`). Numbers like #786
 are pull requests on `archi-physics/archi`. The v2 line (`v2.x` tags, branch
 `v2` after the cutover) is not covered here.
 
+## Unreleased
+
+- `archi add` of an automation pack (`instance-health`, for one) turns okg's
+  runtime on, as `archi init --with` does: it sets `runtime.enabled` in
+  `deployment.yaml`, adds the ops workflow module without duplicating one
+  already listed, declares `postgres.database` (okg's lint blocks a
+  runtime-enabled deployment without it), and ends by saying to run
+  `archi up`, which bootstraps the runtime. It also commits the
+  `automations/` files it writes. Before, the automation could not run until
+  the runtime was turned on by hand, and the instance repository was left
+  dirty. This removes the 3.0.0 known limit "Adding an automation pack to an
+  existing instance" (issue #868; PACT `add-automation-runtime`).
+
 ## 3.0.2
 
 One command installs Archi, on AKMON 0.6.0 instead of 0.4.0. See the

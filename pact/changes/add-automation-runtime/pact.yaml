@@ -1,0 +1,52 @@
+pact_version: 5
+id: add-automation-runtime
+title: archi add of an automation pack turns the ops runtime on and commits automations/
+tier: 2
+why: >-
+  `archi add <automation pack>` (seen with instance-health on the cms-physics
+  lab instance, #719) installed the pack but left runtime.enabled false in
+  deployment.yaml, so the automation could not run until the runtime was
+  turned on by hand, and left the automations/ files it wrote uncommitted in
+  the instance repository. `archi init --with` has neither gap: the pack's
+  deployment defaults carry runtime.enabled and the ops workflow module into
+  the install, archi init declares postgres.database right after (okg's lint
+  blocks a runtime-enabled deployment without it), and it commits the whole
+  instance. The 3.0.0 release notes list this as a known limit. Issue #868.
+affected_code:
+- python/archi/bundles/lock.py
+- python/tests/bundles/test_lock.py
+- python/tests/bundles/test_add_commit.py
+- CHANGELOG.md
+requirements:
+- id: req.add-automation-runtime.runtime
+  statement: >-
+    When the added packs' deployment defaults enable okg's runtime, archi add
+    sets runtime.enabled in deployment.yaml and appends their runtime
+    workflows that the deployment does not list yet, keeping any other
+    runtime settings the instance has. When this turns the runtime on, it
+    declares postgres.database with archi.cli.init.declare_runtime_database
+    (the instance's database, as archi init does) and ends by telling the
+    operator to run `archi up`, which bootstraps the runtime. A pack whose
+    defaults do not enable the runtime leaves it as it was.
+- id: req.add-automation-runtime.commit
+  statement: >-
+    archi add commits the instance's automations/ directory with the
+    deployment, archi.lock and profiles/, so the instance repository is clean
+    after adding an automation pack.
+tasks:
+- id: task.add-automation-runtime.runtime
+  requirement: req.add-automation-runtime.runtime
+  verification: >-
+    python/tests/bundles/test_lock.py: adding instance-health to a cern-team
+    instance with the runtime off sets runtime.enabled, lists
+    archi.ops.workflow once, declares postgres.database and says to run
+    archi up; an instance whose runtime is already on keeps its workflows
+    with no duplicate; a context pack leaves the runtime off.
+- id: task.add-automation-runtime.commit
+  requirement: req.add-automation-runtime.commit
+  verification: >-
+    python/tests/bundles/test_add_commit.py commits automations/;
+    python/tests/bundles/test_lock.py finds a clean git status after
+    archi add instance-health.
+evidence: []
+decisions: []

@@ -1,4 +1,4 @@
-"""`archi add` commits archi's own paths: the deployment, archi.lock and profiles/.
+"""`archi add` commits archi's own paths: the deployment, archi.lock, profiles/ and automations/.
 
 okg refuses to publish while they are uncommitted ("repository provenance inputs are not
 committed"). The commit is limited to those paths: other staged work stays staged, an instance
@@ -39,6 +39,18 @@ def test_archi_add_commits_the_lock_and_profiles_beside_the_deployment(tmp_path)
     change_all(tmp_path)
     assert _git_commit(tmp_path / "deployments" / "gp", "archi add x", tmp_path) is not None
     assert git(tmp_path, "status", "--short").split() == ["M", "archi.yaml"]  # the user's file stays
+
+
+def test_archi_add_commits_the_automations_it_writes(tmp_path):
+    # An automation pack writes automations/<name>.yaml; `archi init --with` commits it, and so must add.
+    make_repo(tmp_path, tmp_path)
+    change_all(tmp_path)
+    (tmp_path / "automations").mkdir()
+    (tmp_path / "automations" / "instance-health.yaml").write_text("level: L1\n")
+    assert _git_commit(tmp_path / "deployments" / "gp", "archi add x", tmp_path) is not None
+    committed = git(tmp_path, "show", "--name-only", "--format=", "HEAD").split()
+    assert "automations/instance-health.yaml" in committed
+    assert git(tmp_path, "status", "--short").split() == ["M", "archi.yaml"]
 
 
 def test_other_staged_work_is_not_swept_into_the_commit(tmp_path):
