@@ -370,6 +370,21 @@ def _has_automations(instance_dir: Path) -> bool:
     return has_automations(instance_dir)
 
 
+def _runtime_enabled(deployment_dir: Path) -> bool:
+    manifest = _load_yaml(Path(deployment_dir) / "deployment.yaml") or {}
+    return bool((manifest.get("runtime") or {}).get("enabled"))
+
+
+def _instance_database(instance_dir: Path, deployment_dir: Path) -> str:
+    """The database OKG_DSN names: archi.yaml's instance name, or, without archi.yaml, the
+    deployment's name, which `archi init` makes the instance name (Instance.database)."""
+    from archi.stack.instance import INSTANCE_FILE, Instance
+
+    if (Path(instance_dir) / INSTANCE_FILE).is_file():
+        return Instance.load(instance_dir).database
+    return Path(deployment_dir).name.replace("-", "_")
+
+
 @dataclass
 class AddResult:
     pack: str
@@ -465,7 +480,21 @@ def _merge_into_deployment(plan, deployment_dir: Path, new_sources: list[str],
     # A value the operator set by hand is kept.
     for key, value in (plan.deployment_defaults.get("mcp") or {}).items():
         manifest.setdefault("mcp", {}).setdefault(key, value)
-    answers = manifest.setdefault("profile", {}).setdefault("init_answers", {})
+    # An automation pack turns okg's runtime on and names the workflow module its
+    # worker loads (compose.deployment_defaults); `archi init --with` has it in
+    # deployment.yaml from the install, so `archi add` carries it over. Other
+    # runtime settings the instance has are kept; workflows are only appended.
+    runtime_defaults = plan.deployment_defaults.get("runtime") or {}
+    if runtime_defaults.get("enabled"):
+        runtime = manifest.get("runtime") or {}
+        manifest["runtime"] = runtime
+        runtime["enabled"] = True
+        workflows = runtime.get("workflows") or []
+        runtime["workflows"] = workflows
+        for workflow in runtime_defaults.get("workflows") or []:
+            if workflow not in workflows:
+                workflows.append(workflow)
+    answers =manifest.setdefault("profile", {}).setdefault("init_answers", {})
     answers.update(new_answers)
     _dump_yaml(manifest_path, manifest)
     changed.append("deployment.yaml")
@@ -474,10 +503,11 @@ def _merge_into_deployment(plan, deployment_dir: Path, new_sources: list[str],
 
 def _git_commit(deployment_dir: Path, message: str, instance_dir: Optional[Path] = None) -> Optional[list[str]]:
     """Commit archi's own paths: the deployment directory and, when it sits in the same repository
-    as the instance, archi.lock and profiles/ (okg refuses to publish while they are uncommitted:
-    "repository provenance inputs are not committed"). The commit is limited to those paths, so
-    other staged work stays staged and uncommitted. Returns None when there is no repository or
-    nothing changed."""
+    as the instance, archi.lock, profiles/ (okg refuses to publish while they are uncommitted:
+    "repository provenance inputs are not committed") and automations/ (the runtime reads an
+    automation pack's settings there; `archi init` commits it too). The commit is limited to those
+    paths, so other staged work stays staged and uncommitted. Returns None when there is no
+    repository or nothing changed."""
     def git(*args: str, check: bool = True) -> subprocess.CompletedProcess:
         return subprocess.run(["git", "-C", str(deployment_dir), *args], capture_output=True, text=True,
                               check=check)
@@ -488,7 +518,7 @@ def _git_commit(deployment_dir: Path, message: str, instance_dir: Optional[Path]
     candidates = [Path(deployment_dir).resolve()]
     if instance_dir is not None:
         instance = Path(instance_dir).resolve()
-        candidates += [instance / name for name in ("archi.lock", "profiles")]
+        candidates += [instance / name for name in ("archi.lock", "profiles", "automations")]
     # pathspecs relative to the repository's top level, so a nested instance is handled the same way
     paths = [str(p.relative_to(top)) for p in candidates
              if p.exists() and (p == top or top in p.parents)]
@@ -580,7 +610,18 @@ def add(
             )
         except PrepareError as exc:
             raise LockError(f"preparing the new pack failed: {exc}") from exc
+    runtime_was_on = _runtime_enabled(deployment_dir)
     changed = _merge_into_deployment(plan, deployment_dir, new_sources, new_answers, echo)
+    runtime_turned_on = not runtime_was_on and _runtime_enabled(deployment_dir)
+    if runtime_turned_on:
+        # okg's lint blocks a runtime-enabled deployment that names no postgres.database;
+        # archi init declares it right after okg install, and so does this.
+        from archi.cli.init import InitError, declare_runtime_database  # lazy: archi.cli imports this module
+
+        try:
+            declare_runtime_database(deployment_dir, _instance_database(instance_dir, deployment_dir))
+        except InitError as exc:
+            raise LockError(str(exc)) from exc
     echo(f"added to {deployment_dir}: {', '.join(changed)}")
 
     commands: list[list[str]] = []
@@ -613,4 +654,7 @@ def add(
                     f"`okg {' '.join(cmd[1:])}` failed ({result.returncode}):\n"
                     + (result.stderr or result.stdout)[-3000:]
                 )
+    if runtime_turned_on:
+        # `archi up` bootstraps the runtime (okg's DBOS schema) and creates the archi_ops tables.
+        echo(f"the ops runtime is now enabled for {pack}. Next: `archi up` in {instance_dir}")
     return AddResult(pack, new_sources, commands, added_packs)

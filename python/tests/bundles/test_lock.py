@@ -255,6 +255,59 @@ def test_add_copies_new_schema_slices_and_files(cern, tmp_path):
     assert {"git-code.repo", "git-code.git_history", "code-text.code_text"} <= set(registry)
 
 
+def test_add_of_an_automation_pack_turns_the_runtime_on_and_commits(cern, installed):
+    # #868: `archi add instance-health` on an instance with the runtime off left runtime.enabled false and
+    # automations/ uncommitted, where `archi init --with instance-health` has both.
+    import subprocess
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(instance), "-c", "user.name=t", "-c", "user.email=t@e.invalid",
+                               *args], capture_output=True, text=True, check=True).stdout
+
+    instance, deployment = installed
+    manifest = yaml.safe_load((deployment / "deployment.yaml").read_text())
+    assert not (manifest.get("runtime") or {}).get("enabled")
+    git("init", "-q")
+    git("add", "-A")
+    git("commit", "-q", "-m", "installed")
+
+    said = []
+    add(instance, cern, "instance-health", {}, deployment_dir=deployment, run_okg=False, echo=said.append)
+
+    manifest = yaml.safe_load((deployment / "deployment.yaml").read_text())
+    assert manifest["runtime"]["enabled"] is True
+    assert manifest["runtime"]["workflows"].count("archi.ops.workflow") == 1
+    # okg's lint blocks a runtime-enabled deployment without it; the deployment is named qt.
+    assert manifest["postgres"]["database"] == "qt"
+    assert (instance / "automations" / "instance-health.yaml").is_file()
+    assert git("status", "--porcelain") == ""  # everything archi add wrote is committed
+    assert any("`archi up`" in line for line in said)
+
+
+def test_add_keeps_the_runtime_settings_an_instance_has(cern, installed):
+    instance, deployment = installed
+    manifest_path = deployment / "deployment.yaml"
+    manifest = yaml.safe_load(manifest_path.read_text())
+    manifest["runtime"] = {"enabled": True, "workflows": ["archi.ops.workflow", "site.workflow"]}
+    manifest_path.write_text(yaml.safe_dump(manifest))
+
+    said = []
+    add(instance, cern, "instance-health", {}, deployment_dir=deployment, run_okg=False, echo=said.append)
+
+    manifest = yaml.safe_load(manifest_path.read_text())
+    assert manifest["runtime"]["workflows"] == ["archi.ops.workflow", "site.workflow"]  # no duplicate
+    assert not any("`archi up`" in line for line in said)  # the runtime was already on
+
+
+def test_add_of_a_context_pack_leaves_the_runtime_off(cern, installed):
+    instance, deployment = installed
+    add(instance, cern, "repo-mirror", {"repo_mirror_url": "file:///srv/demo.git"},
+        deployment_dir=deployment, run_okg=False, echo=lambda *_: None)
+    manifest = yaml.safe_load((deployment / "deployment.yaml").read_text())
+    assert not (manifest.get("runtime") or {}).get("enabled")
+    assert "database" not in (manifest.get("postgres") or {})
+
+
 def test_add_refuses_a_pack_already_installed(cern, installed):
     instance, deployment = installed
     with pytest.raises(LockError, match="already in this instance"):
