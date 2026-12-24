@@ -22,6 +22,7 @@ copy, the default outputs follow ``ARCHI_DATA_ROOT`` instead of the old
 imported only when a public page is parsed (it is an okg dependency, not an
 archi one). Record shapes are unchanged.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -31,13 +32,16 @@ import os
 import re
 import sys
 import time
+from collections import deque
+from fnmatch import fnmatchcase
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urldefrag, urljoin, urlparse
+from xml.etree import ElementTree
 
 import requests
 import yaml
-
 
 DATA_ROOT_ENV = "ARCHI_DATA_ROOT"
 DEFAULT_MANIFEST = Path(__file__).with_name("source-download-manifest.yaml")
@@ -63,13 +67,58 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout", type=int, default=30)
     parser.add_argument("--skip-public", action="store_true")
     parser.add_argument("--skip-gitlab", action="store_true")
-    parser.add_argument(
-        "--urls", default=None,
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument(
+        "--sitemap", help="Public XML sitemap of same-origin HTML pages"
+    )
+    selection.add_argument(
+        "--urls",
+        default=None,
         help="comma- or space-separated public page URLs to fetch instead of the "
-             "manifest's public_docs targets. Strict: a page that cannot be "
-             "fetched fails the run and nothing is written.",
+        "manifest's public_docs targets, or sitemap:URL or crawl:URL. Strict: a page that cannot be "
+        "fetched fails the run and nothing is written.",
+    )
+    selection.add_argument(
+        "--crawl", help="Discover documentation from a public HTML seed"
+    )
+    parser.add_argument(
+        "--max-depth", type=int, help="Link depth from seed (default 2)"
+    )
+    parser.add_argument(
+        "--max-pages", type=int, help="Maximum discovery pages (default 100)"
+    )
+    parser.add_argument(
+        "--include", action="append", help="Include path glob, repeatable"
+    )
+    parser.add_argument(
+        "--exclude", action="append", help="Exclude path glob, repeatable"
     )
     args = parser.parse_args(argv)
+    # The docsite pack passes one string answer through --urls.
+    if args.urls is not None:
+        mode, _, target = args.urls.strip().partition(":")
+        if mode in {"sitemap", "crawl"}:
+            if (
+                not target.startswith(("https://", "http://"))
+                or len(_split_urls(target)) != 1
+            ):
+                parser.error("discovery requires one HTTP(S) URL")
+            args.urls = None
+            if mode == "sitemap":
+                args.sitemap = target
+            else:
+                args.crawl = target
+    discovery = args.sitemap is not None or args.crawl is not None
+    if args.max_depth is not None and (args.crawl is None or args.max_depth < 0):
+        parser.error("--max-depth requires --crawl and a nonnegative depth")
+    if not discovery and any(
+        option is not None for option in (args.max_pages, args.include, args.exclude)
+    ):
+        parser.error("discovery options require --sitemap or --crawl")
+    if args.max_pages is not None and args.max_pages < 1:
+        parser.error("--max-pages must be positive")
+    if discovery and args.skip_public:
+        parser.error("discovery cannot be combined with --skip-public")
     if args.gitlab_output is None:
         args.gitlab_output = str(_data_root() / GITLAB_OUTPUT)
     if args.docsite_output is None:
@@ -83,56 +132,282 @@ def main(argv: list[str] | None = None) -> int:
         "public_docs": {},
     }
 
-    if not args.skip_gitlab:
+    if not args.skip_gitlab and not discovery:
         gitlab_records, gitlab_summary = _download_gitlab_docs(
             manifest,
             max_bytes=args.max_bytes,
             timeout=args.timeout,
         )
-        summary["gitlab"] = _merge_records(
-            Path(args.gitlab_output),
-            gitlab_records,
-            source_name="gitlab_docs",
-        ) | gitlab_summary
+        summary["gitlab"] = (
+            _merge_records(
+                Path(args.gitlab_output),
+                gitlab_records,
+                source_name="gitlab_docs",
+            )
+            | gitlab_summary
+        )
 
-    if not args.skip_public:
-        if args.urls is not None:
-            urls = _split_urls(args.urls)
+    scope = None
+    if discovery:
+        # A narrower run cannot establish that pages outside its scope are gone.
+        policy = {
+            "crawl": args.crawl,
+            "sitemap": args.sitemap,
+            "depth": (
+                (2 if args.max_depth is None else args.max_depth)
+                if args.crawl
+                else None
+            ),
+            "include": sorted(set(args.include or [])),
+            "exclude": sorted(set(args.exclude or [])),
+        }
+        scope = hashlib.sha256(json.dumps(policy, sort_keys=True).encode()).hexdigest()
+
+    if args.crawl is not None:
+        try:
+            records, stats = _crawl_docs(
+                args.crawl,
+                timeout=args.timeout,
+                depth=2 if args.max_depth is None else args.max_depth,
+                limit=args.max_pages or 100,
+                include=args.include or [],
+                exclude=args.exclude or [],
+            )
+        except (ValueError, requests.RequestException) as exc:
+            print(f"error: documentation crawl failed: {exc}", file=sys.stderr)
+            return 1
+        summary["discovery"] = stats
+        summary["public_docs"] = _merge_records(
+            Path(args.docsite_output), records, source_name="docsite", scope=scope
+        )
+    elif not args.skip_public:
+        explicit = args.urls is not None or args.sitemap is not None
+        if explicit:
+            try:
+                if args.sitemap is None:
+                    urls = _split_urls(args.urls)
+                else:
+                    candidates = _sitemap_urls(args.sitemap, args.timeout)
+                    urls = _select_pages(
+                        candidates, args.include or [], args.exclude or []
+                    )
+                    limit = args.max_pages or 100
+                    if len(urls) > limit:
+                        raise ValueError(
+                            f"{len(urls)} pages exceed --max-pages {limit}. "
+                            "Narrow the filters or raise the limit."
+                        )
+                    summary["discovery"] = {
+                        "unique_pages": len(candidates),
+                        "filtered_out": len(candidates) - len(urls),
+                        "selected": len(urls),
+                    }
+            except (
+                ValueError,
+                ElementTree.ParseError,
+                requests.RequestException,
+            ) as exc:
+                print(f"error: cannot read sitemap: {exc}", file=sys.stderr)
+                return 1
             if not urls:
                 print("error: --urls names no URL", file=sys.stderr)
                 return 2
-            manifest = {"targets": {"public_docs": {"urls": [
-                {"name": _url_name(url), "status": "ready", "url": url} for url in urls
-            ]}}}
+            manifest = {
+                "targets": {
+                    "public_docs": {
+                        "urls": [
+                            {"name": _url_name(url), "status": "ready", "url": url}
+                            for url in urls
+                        ]
+                    }
+                }
+            }
         try:
             public_records, public_summary = _download_public_docs(
                 manifest,
                 timeout=args.timeout,
+                allow_redirects=args.sitemap is None,
             )
         except requests.RequestException as exc:
-            if args.urls is None:
+            if not explicit:
                 raise
-            print(f"error: a requested page could not be fetched: {exc}", file=sys.stderr)
+            print(
+                f"error: a requested page could not be fetched: {exc}", file=sys.stderr
+            )
             return 1
-        if args.urls is not None and public_summary["skipped_urls"]:
+        if explicit and public_summary["skipped_urls"]:
             skipped = sorted(
-                name for name, info in public_summary["urls"].items() if not info.get("emitted")
+                name
+                for name, info in public_summary["urls"].items()
+                if not info.get("emitted")
             ) or ["a page with no text"]
-            print(json.dumps(summary | {"public_docs": public_summary}, indent=2, sort_keys=True))
+            print(
+                json.dumps(
+                    summary | {"public_docs": public_summary}, indent=2, sort_keys=True
+                )
+            )
             print(
                 f"error: {public_summary['skipped_urls']} requested page(s) not cached "
                 f"({', '.join(skipped)}); nothing was written",
                 file=sys.stderr,
             )
             return 1
-        summary["public_docs"] = _merge_records(
-            Path(args.docsite_output),
-            public_records,
-            source_name="docsite",
-        ) | public_summary
+        summary["public_docs"] = (
+            _merge_records(
+                Path(args.docsite_output),
+                public_records,
+                source_name="docsite",
+                scope=scope,
+            )
+            | public_summary
+        )
 
     print(json.dumps(summary, indent=2, sort_keys=True))
     return 0
+
+
+class _Links(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.links: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "a":
+            href = dict(attrs).get("href")
+            if href:
+                self.links.append(href)
+
+
+def _crawl_docs(
+    seed: str,
+    *,
+    timeout: int,
+    depth: int,
+    limit: int,
+    include: list[str],
+    exclude: list[str],
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Fetch the seed once for navigation, then eligible links in breadth-first order."""
+    seed = urldefrag(seed).url
+    origin = urlparse(seed)
+    if (
+        origin.scheme not in ("http", "https")
+        or not origin.hostname
+        or origin.username is not None
+    ):
+        raise ValueError("expected HTTP(S) seed without credentials")
+    if any(fnmatchcase(origin.path or "/", pattern) for pattern in exclude):
+        raise ValueError("seed excluded by path filter")
+    pending = deque([(seed, 0)])
+    seen = {seed}
+    records = []
+    with requests.Session() as session:
+        while pending:
+            url, level = pending.popleft()
+            response = session.get(url, timeout=timeout, allow_redirects=False)
+            mime = (
+                response.headers.get("content-type", "").split(";")[0].strip().lower()
+            )
+            if response.status_code != 200 or mime not in (
+                "text/html",
+                "application/xhtml+xml",
+            ):
+                raise ValueError(
+                    f"expected an HTML page at {url}, got {response.status_code} {mime}"
+                )
+            title, body = _html_title_body(response.text)
+            if _eligible(url, include, exclude):
+                if not body:
+                    raise ValueError(f"empty page at {url}")
+                records.append(
+                    {
+                        "title": title or _url_name(url),
+                        "url": response.url,
+                        "body": body,
+                        "site_name": origin.netloc,
+                    }
+                )
+            if level == depth:
+                continue
+            parser = _Links()
+            parser.feed(response.text)
+            parser.close()
+            for href in parser.links:
+                target = urldefrag(urljoin(response.url, href)).url
+                parsed = urlparse(target)
+                if (
+                    parsed.scheme != origin.scheme
+                    or parsed.netloc.lower() != origin.netloc.lower()
+                ):
+                    continue
+                if target in seen or not _eligible(target, include, exclude):
+                    continue
+                if len(seen) >= limit:
+                    raise ValueError(
+                        f"crawl exceeds --max-pages {limit}. Cache unchanged."
+                    )
+                seen.add(target)
+                pending.append((target, level + 1))
+    if not records:
+        raise ValueError("no pages match the discovery filters")
+    return records, {"fetched": len(seen), "selected": len(records)}
+
+
+def _eligible(url: str, include: list[str], exclude: list[str]) -> bool:
+    path = urlparse(url).path or "/"
+    return (not include or any(fnmatchcase(path, pat) for pat in include)) and not any(
+        fnmatchcase(path, pat) for pat in exclude
+    )
+
+
+def _select_pages(urls: list[str], include: list[str], exclude: list[str]) -> list[str]:
+    """Match URL paths only. Exclusions take precedence over inclusions."""
+    selected = [url for url in urls if _eligible(url, include, exclude)]
+    if not selected:
+        raise ValueError("no pages match the discovery filters")
+    return selected
+
+
+def _sitemap_urls(url: str, timeout: int) -> list[str]:
+    """Read a single public urlset. Fail closed on partial or unsupported input."""
+    origin = urlparse(url)
+    if (
+        origin.scheme not in ("http", "https")
+        or not origin.hostname
+        or origin.username is not None
+    ):
+        raise ValueError("expected an HTTP(S) sitemap URL without credentials")
+    with requests.Session() as session:
+        response = session.get(url, timeout=timeout, allow_redirects=False)
+        if response.status_code != 200:
+            raise ValueError(f"sitemap returned HTTP {response.status_code}")
+        root = ElementTree.fromstring(response.content)
+
+    ns = "{http://www.sitemaps.org/schemas/sitemap/0.9}"
+    if root.tag == "urlset":
+        ns = ""
+    if root.tag != f"{ns}urlset":
+        raise ValueError("expected a sitemap urlset")
+
+    urls: dict[str, None] = {}
+    # Ignoring an unrecognised entry could retract a previously cached page.
+    for entry in root:
+        if entry.tag != f"{ns}url":
+            raise ValueError("unexpected entry in sitemap urlset")
+        locations = entry.findall(f"{ns}loc")
+        if len(locations) != 1 or len(locations[0]):
+            raise ValueError("expected one plain-text loc per sitemap URL")
+        page = urldefrag((locations[0].text or "").strip()).url
+        parsed = urlparse(page)
+        if (
+            parsed.scheme != origin.scheme
+            or parsed.netloc.lower() != origin.netloc.lower()
+        ):
+            raise ValueError("missing or off-origin sitemap location")
+        urls[page] = None
+    if not urls:
+        raise ValueError("sitemap contains no pages")
+    return list(urls)
 
 
 def _split_urls(raw: str) -> list[str]:
@@ -145,7 +420,10 @@ def _split_urls(raw: str) -> list[str]:
 
 def _url_name(url: str) -> str:
     parsed = urlparse(url)
-    return re.sub(r"[^a-z0-9]+", "_", (parsed.netloc + parsed.path).lower()).strip("_") or url
+    return (
+        re.sub(r"[^a-z0-9]+", "_", (parsed.netloc + parsed.path).lower()).strip("_")
+        or url
+    )
 
 
 def _download_gitlab_docs(
@@ -158,9 +436,8 @@ def _download_gitlab_docs(
     targets = manifest["targets"]["gitlab_docs"]["repos"]
     suffixes = _allowed_suffixes(manifest)
     skip_fragments = tuple(
-        str(item) for item in manifest.get("policy", {}).get(
-            "default_skip_path_fragments", ()
-        )
+        str(item)
+        for item in manifest.get("policy", {}).get("default_skip_path_fragments", ())
     )
 
     records: list[dict[str, Any]] = []
@@ -226,17 +503,18 @@ def _download_gitlab_docs(
             if not body.strip():
                 skipped += 1
                 continue
-            records.append({
-                "title": _title_for_path(path, body),
-                "url": (
-                    f"{GITLAB_BASE}/{path_with_namespace}/-/blob/"
-                    f"{ref}/{path}"
-                ),
-                "body": _clean_text(body),
-                "site_name": f"gitlab.cern.ch/{path_with_namespace}",
-                "file_path": path,
-                "repo": path_with_namespace,
-            })
+            records.append(
+                {
+                    "title": _title_for_path(path, body),
+                    "url": (
+                        f"{GITLAB_BASE}/{path_with_namespace}/-/blob/" f"{ref}/{path}"
+                    ),
+                    "body": _clean_text(body),
+                    "site_name": f"gitlab.cern.ch/{path_with_namespace}",
+                    "file_path": path,
+                    "repo": path_with_namespace,
+                }
+            )
             fetched += 1
 
         summary["repos"][path_with_namespace] = {
@@ -318,6 +596,7 @@ def _download_public_docs(
     manifest: dict[str, Any],
     *,
     timeout: int,
+    allow_redirects: bool = True,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     urls = manifest["targets"]["public_docs"]["urls"]
     records: list[dict[str, Any]] = []
@@ -331,7 +610,7 @@ def _download_public_docs(
         if item.get("status") != "ready":
             continue
         url = str(item["url"])
-        resp = session.get(url, timeout=timeout, allow_redirects=True)
+        resp = session.get(url, timeout=timeout, allow_redirects=allow_redirects)
         content_type = resp.headers.get("content-type", "").split(";")[0]
         if resp.status_code != 200 or "html" not in content_type:
             summary["skipped_urls"] += 1
@@ -345,12 +624,14 @@ def _download_public_docs(
         if not body:
             summary["skipped_urls"] += 1
             continue
-        records.append({
-            "title": title or str(item["name"]),
-            "url": resp.url,
-            "body": body,
-            "site_name": urlparse(resp.url).netloc,
-        })
+        records.append(
+            {
+                "title": title or str(item["name"]),
+                "url": resp.url,
+                "body": body,
+                "site_name": urlparse(resp.url).netloc,
+            }
+        )
         summary["urls"][item["name"]] = {
             "http_status": resp.status_code,
             "content_type": content_type,
@@ -366,6 +647,7 @@ def _merge_records(
     records: list[dict[str, Any]],
     *,
     source_name: str,
+    scope: str | None = None,
 ) -> dict[str, Any]:
     existing = _load_records(path)
     by_url = {
@@ -374,18 +656,56 @@ def _merge_records(
         if isinstance(record, dict) and record.get("url")
     }
     before = len(by_url)
+    meta_path = path.with_name("meta.json")
+    owners = {}
+    if source_name == "docsite" and existing and meta_path.is_file():
+        try:
+            previous = json.loads(meta_path.read_text(encoding="utf-8"))
+        except ValueError:
+            previous = {}
+        snapshot = json.dumps(existing, ensure_ascii=False, indent=2).encode()
+        digest = hashlib.sha256(snapshot).hexdigest()
+        if isinstance(previous, dict) and previous.get("content_hash") == digest:
+            saved = previous.get("discovery_owners", {})
+            if isinstance(saved, dict) and all(
+                url in by_url
+                and isinstance(scopes, list)
+                and all(isinstance(item, str) for item in scopes)
+                for url, scopes in saved.items()
+            ):
+                owners = saved
+
+    # Only discovery-exclusive URLs can be removed. Manual and legacy
+    # records remain protected, including URLs fetched again by discovery.
+    incoming = {record["url"] for record in records}
+    removed = 0
+    if scope and incoming:
+        for url, scopes in list(owners.items()):
+            if scope in scopes and url not in incoming:
+                scopes.remove(scope)
+                if not scopes:
+                    del owners[url]
+                    del by_url[url]
+                    removed += 1
+        for url in incoming:
+            if url not in by_url or url in owners:
+                owners[url] = sorted(set(owners.get(url, [])) | {scope})
+    elif scope is None:
+        for url in incoming:
+            owners.pop(url, None)
     for record in records:
         by_url[str(record["url"])] = record
     merged = list(by_url.values())
-    merged.sort(key=lambda item: (
-        str(item.get("repo") or item.get("source_repo") or ""),
-        str(item.get("file_path") or item.get("path") or ""),
-        str(item.get("url") or ""),
-    ))
+    merged.sort(
+        key=lambda item: (
+            str(item.get("repo") or item.get("source_repo") or ""),
+            str(item.get("file_path") or item.get("path") or ""),
+            str(item.get("url") or ""),
+        )
+    )
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(merged, ensure_ascii=False, indent=2)
     path.write_text(payload + "\n", encoding="utf-8")
-    meta_path = path.with_name("meta.json")
     meta = {
         "fetched_at": time.time(),
         "record_count": len(merged),
@@ -393,6 +713,8 @@ def _merge_records(
         "source_name": source_name,
         "ttl_seconds": 3600,
     }
+    if owners:
+        meta["discovery_owners"] = dict(sorted(owners.items()))
     meta_path.write_text(
         json.dumps(meta, ensure_ascii=True, indent=2) + "\n",
         encoding="utf-8",
@@ -402,6 +724,7 @@ def _merge_records(
         "meta_path": str(meta_path),
         "records_before": before,
         "records_after": len(merged),
+        **({"records_removed": removed} if scope else {}),
         "records_added_or_replaced": len(records),
     }
 

@@ -26,6 +26,28 @@ The public CMSSW release catalog is no longer a default; add it with
 `--with cmssw-releases`. If a documentation page cannot be fetched, init stops
 and names it.
 
+To discover documentation pages automatically, provide a sitemap or
+a starting page through the `docsite_urls` answer.
+
+```bash
+archi init myteam --answer 'docsite_urls=sitemap:https://docs.example.org/sitemap.xml'
+```
+
+Alternatively, start a bounded crawl from a documentation page.
+
+```bash
+archi init myteam --answer 'docsite_urls=crawl:https://docs.example.org/guide/'
+```
+
+Discovery stays on the same origin and refuses redirects. The default
+limit is 100 pages, and crawls follow links up to two levels deep.
+Explicit URL lists continue to download only the supplied pages.
+
+For finer control over discovery, run the downloader with
+`--include`, `--exclude`, `--max-pages` or `--max-depth` when
+refreshing the cache. A failed or incomplete discovery run preserves
+the existing cache.
+
 **`archi up`** starts one compose project, `archi-<name>`, on one network:
 
 | Service | What | Published on |
