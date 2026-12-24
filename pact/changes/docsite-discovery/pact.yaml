@@ -1,7 +1,7 @@
 pact_version: 5
 id: docsite-discovery
 title: Discover documentation pages from sitemaps and bounded crawls
-tier: 1
+tier: 2
 why: |
   Manual lists omit documentation as sites grow. Let operators discover
   public pages while preserving explicit URL lists and protecting existing
@@ -38,5 +38,16 @@ tasks:
     supporting calls.
     Test plan:
     - python/tests [evidence: pytest]
-evidence: []
+evidence:
+- kind: executed_test
+  requirement: req.docsite-discovery.main
+  status: pass
+  command: cd python && python -m pytest tests -q
+  head: c4639e046e42978286e218a166e764e46c3557da
+  at: '2026-12-24T19:52:09+00:00'
+  note: 'Full Python suite: 4150 passed, 54 skipped, 14 warnings. Discovery tests cover sitemap
+    parsing, bounded crawling, filters, limits, deduplication, cache preservation, scoped
+    removal and stable page identities. Real-world source validation produced 1 manual page,
+    7 sitemap pages and 3 crawled pages. Graph publication, downstream retraction and retrieval
+    evaluation remain blocked by upstream issue #911.'
 decisions: []
