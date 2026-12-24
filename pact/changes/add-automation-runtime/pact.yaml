@@ -48,5 +48,28 @@ tasks:
     python/tests/bundles/test_add_commit.py commits automations/;
     python/tests/bundles/test_lock.py finds a clean git status after
     archi add instance-health.
-evidence: []
+evidence:
+- kind: executed_test
+  requirement: req.add-automation-runtime.runtime
+  status: pass
+  command: python -m pytest python/tests/bundles -q -> 215 passed, 1 skipped; python -m pytest
+    python/tests -q -> 4127 passed, 54 skipped, 0 failed (macOS, Python 3.12, akmon 0.6.0
+    release wheel, pip install -e ./python[dev])
+  head: 412e51c0c66ef1a19c349e7cd285f8f8b37c6e47
+  at: '2026-12-24T06:38:27+00:00'
+  note: 'test_lock.py::test_add_of_an_automation_pack_turns_the_runtime_on_and_commits fails
+    on main (runtime.enabled stays False) and passes here. okg deployment lint on a cern-team
+    deployment after archi add instance-health (scratch, not committed): no blockers; with
+    postgres.database removed it reports deployment.runtime.database_undeclared. The okg steps
+    of archi add (claim, load, ingest, publish) against Postgres were not run.'
+- kind: executed_test
+  requirement: req.add-automation-runtime.commit
+  status: pass
+  command: python -m pytest python/tests/bundles/test_add_commit.py python/tests/bundles/test_lock.py
+    -q (in the bundle run above)
+  head: 412e51c0c66ef1a19c349e7cd285f8f8b37c6e47
+  at: '2026-12-24T06:38:27+00:00'
+  note: test_add_commit.py::test_archi_add_commits_the_automations_it_writes fails on main
+    (automations/ not in the commit) and passes here; test_lock.py finds git status clean
+    after archi add instance-health.
 decisions: []
