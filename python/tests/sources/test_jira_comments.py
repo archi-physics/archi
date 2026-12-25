@@ -377,7 +377,10 @@ def test_comments_stay_out_of_the_full_text_index(tmp_path):
     assert all("text" not in c.attrs for c in _nodes(facts, "jira_comment"))
 
 
-def test_probe_fingerprint_covers_the_comment_id_code(tmp_path, monkeypatch):
+def test_probe_fingerprint_covers_comment_ids_chunking_and_redaction(tmp_path, monkeypatch):
+    from archi.enrichment import anonymizer
+    from archi.sources import docs
+
     seen = {}
 
     def capture(**kwargs):
@@ -387,6 +390,7 @@ def test_probe_fingerprint_covers_the_comment_id_code(tmp_path, monkeypatch):
     monkeypatch.setattr(jira_mod, "cache_or_forced_live_change_probe", capture)
     _source(tmp_path, [ISSUE])
     targets = seen["emit_targets"]
+    assert {jira_mod.JiraIssueSource, jira_mod, docs, anonymizer} <= set(targets)
     for function in (jira_mod.comment_ids, jira_mod._created_utc,
                      jira_mod._comment_facts, jira_mod._comment_parts):
         assert function in targets

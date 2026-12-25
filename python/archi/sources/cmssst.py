@@ -137,7 +137,8 @@ from archi.sources._cache_report import (
     unusable_cache_preflight,
     unusable_cache_run,
 )
-from archi.sources._sdk_adapter import ReaderAdapter
+from archi.sources import cric, docs
+from archi.sources._sdk_adapter import ReaderAdapter, emit_targets
 from archi.sources.cric import _CMS_SITE_NAME, _Skipped, _read_objects
 from archi.sources.docs import _chunks
 
@@ -254,7 +255,7 @@ class CMSSSTSiteStatusSource:
         self.change_probe = content_hash_change_probe(
             cache_paths=self.cache_paths,
             config={"cache_paths": self.cache_paths},
-            emit_targets=CMSSSTSiteStatusSource,
+            emit_targets=emit_targets(CMSSSTSiteStatusSource, cric, docs),
             base=base,
         )
 

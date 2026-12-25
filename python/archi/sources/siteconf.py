@@ -87,7 +87,7 @@ from okg.deployment import MutableApiProbe
 from okg.deployment import credential_preflight
 
 from archi.auth.cache import load_json
-from archi.sources._sdk_adapter import ReaderAdapter
+from archi.sources._sdk_adapter import ReaderAdapter, emit_targets
 
 _DEFAULT_BASE_URL = "https://gitlab.cern.ch"
 _DEFAULT_GROUP_ID = 4099  # CMS SITECONF group on CERN GitLab
@@ -148,7 +148,7 @@ class SITECONFSource:
                 "max_projects": self.max_projects,
                 "sites_path": self.sites_path,
             },
-            emit_targets=SITECONFSource,
+            emit_targets=emit_targets(SITECONFSource),
         )
 
     def _probe_version(self) -> str:

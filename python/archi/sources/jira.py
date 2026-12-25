@@ -209,6 +209,7 @@ from okg.deployment import (
     ConnectorRun,
 )
 
+from archi.enrichment import anonymizer
 from archi.enrichment.anonymizer import redact_email_addresses
 from archi.sources._cache_report import (
     CacheUnusable,
@@ -217,7 +218,8 @@ from archi.sources._cache_report import (
     unusable_cache_preflight,
     unusable_cache_run,
 )
-from archi.sources._sdk_adapter import ReaderAdapter
+from archi.sources import docs
+from archi.sources._sdk_adapter import ReaderAdapter, emit_targets
 from archi.auth.cache import (
     cache_or_forced_live_change_probe,
     content_hash,
@@ -419,7 +421,7 @@ class JiraIssueSource:
             # makes a change to the id scheme change the probe token, so
             # a cursor run over an unchanged cache still re-emits.
             emit_targets=(
-                JiraIssueSource,
+                *emit_targets(JiraIssueSource, docs, anonymizer),
                 _comment_parts,
                 _comment_line,
                 _created_utc,

@@ -60,7 +60,6 @@ import hashlib
 import html
 import json
 import re
-import sys
 from dataclasses import dataclass, replace
 from typing import Any, Iterator
 
@@ -77,7 +76,8 @@ from okg.deployment import (
 )
 
 from archi.auth.cookies import load_cookie_jar_from_env, looks_like_login_page
-from archi.sources._sdk_adapter import ReaderAdapter
+from archi.sources import indico
+from archi.sources._sdk_adapter import ReaderAdapter, emit_targets
 from archi.sources.indico import (
     DEFAULT_CHUNKER_NAME,
     IndicoEventRecord,
@@ -200,7 +200,7 @@ class IndicoLiveSource:
             },
             # The class alone misses the module-level fact builders
             # (`_event_facts`, `_contribution_node`); fingerprint both.
-            emit_targets=[IndicoLiveSource, sys.modules[__name__]],
+            emit_targets=emit_targets(IndicoLiveSource, indico),
         )
 
     # ── session ────────────────────────────────────────────────────────

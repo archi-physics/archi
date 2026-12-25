@@ -20,9 +20,20 @@ through the supported contract.
 from __future__ import annotations
 
 import inspect
+import sys
+from types import ModuleType
 from typing import Any
 
 from okg.deployment import ConnectorAdapter
+
+
+def emit_targets(reader: type, *shared: ModuleType) -> list[type | ModuleType]:
+    """Fingerprint the reader, its module-level fact builders and shared helpers.
+
+    Keep shared modules explicit so a change to an unrelated connector
+    does not cause this reader to reprocess an unchanged cache.
+    """
+    return [reader, sys.modules[reader.__module__], *shared]
 
 
 class _ReaderConnector:

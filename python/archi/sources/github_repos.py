@@ -70,7 +70,7 @@ from okg.deployment import (
 from okg.deployment import ContentHashProbe
 
 from archi.sources._run_modes import COMPLETED_SCOPE_RUN_MODES
-from archi.sources._sdk_adapter import ReaderAdapter
+from archi.sources._sdk_adapter import ReaderAdapter, emit_targets
 
 DEFAULT_REPOS = (
     "dmwm/WMCore",
@@ -138,7 +138,7 @@ class GitHubRepoSource:
                 ("repos", "\n".join(sorted(self.repos)).encode("utf-8")),
             ],
             config={"repos": self.repos},
-            emit_targets=GitHubRepoSource,
+            emit_targets=emit_targets(GitHubRepoSource),
         )
 
     def preflight(self, mode: str = "live") -> PreflightResult:

@@ -93,7 +93,7 @@ from archi.auth.cache import (
 )
 from archi.sources._cache_report import skipped_items_status
 from archi.sources._run_modes import COMPLETED_SCOPE_RUN_MODES
-from archi.sources._sdk_adapter import ReaderAdapter
+from archi.sources._sdk_adapter import ReaderAdapter, emit_targets
 
 RELEASES_MAP_URL = (
     "https://raw.githubusercontent.com/cms-sw/cms-bot/master/releases.map"
@@ -229,7 +229,7 @@ class CMSSWReleaseSource:
                 "map_cache_digest": self.map_cache_digest,
                 "input_mode": "frozen" if self.map_cache_digest else "unpinned",
             },
-            emit_targets=CMSSWReleaseSource,
+            emit_targets=emit_targets(CMSSWReleaseSource),
             base=base,
         )
 

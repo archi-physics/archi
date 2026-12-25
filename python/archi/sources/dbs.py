@@ -86,7 +86,7 @@ from archi.sources._run_modes import (
     RELEASE_RUN_MODES,
     input_content_checkpoint,
 )
-from archi.sources._sdk_adapter import ReaderAdapter
+from archi.sources._sdk_adapter import ReaderAdapter, emit_targets
 
 
 @dataclass(frozen=True)
@@ -129,7 +129,7 @@ class DBSDatasetSource:
         self.change_probe = content_hash_change_probe(
             cache_paths=self.cache_paths,
             config={"records_path": self.records_path},
-            emit_targets=DBSDatasetSource,
+            emit_targets=emit_targets(DBSDatasetSource),
             base=base,
         )
 

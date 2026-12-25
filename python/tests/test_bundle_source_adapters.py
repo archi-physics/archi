@@ -317,6 +317,38 @@ def _params(source_name, filename, data_root, extra=None):
     return params
 
 
+@pytest.mark.parametrize(("filename", "name", "entry"), ENTRIES, ids=ENTRY_IDS)
+def test_reader_probe_fingerprints_its_module(filename, name, entry, tmp_path, monkeypatch):
+    cls = _adapter_class(entry)
+    if _substrate_native(cls):
+        # code-text filters the input file list. The substrate builds its facts and probe.
+        return
+    # Fill the typed and enumerated answers that readers validate at construction.
+    params = _params(name, filename, tmp_path)
+    answers = {
+        "${auth_method}": "oauth",
+        "${system}": "redmine",
+        "${physics_filter}": False,
+        "${twiki_physics_filter}": False,
+        "${min_notes}": 1,
+    }
+    for key, value in params.items():
+        if isinstance(value, str) and value in answers:
+            params[key] = answers[value]
+
+    module = inspect.getmodule(cls.reader_class)
+    original = cls(**params).change_probe
+    getsource = inspect.getsource
+
+    def edited_source(target):
+        text = getsource(target)
+        return text + "\n# changed helper\n" if target is module else text
+
+    monkeypatch.setattr(inspect, "getsource", edited_source)
+    updated = cls(**params).change_probe
+    assert updated._emit_version != original._emit_version
+
+
 def _run(adapter, mode="scope_complete"):
     run = adapter.run("run-1", mode=mode)
     # `next_cursor` is the substrate-only field the runner reads off every run.

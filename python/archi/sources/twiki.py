@@ -244,7 +244,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import sys
 from collections import deque
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta, timezone
@@ -269,7 +268,8 @@ from archi.enrichment.anonymizer import (
     redact_email_addresses,
     redact_obfuscated_email_addresses,
 )
-from archi.sources._sdk_adapter import ReaderAdapter
+from archi.sources import _twiki_parse, _twiki_physics, docs
+from archi.sources._sdk_adapter import ReaderAdapter, emit_targets
 from archi.sources import _twiki_analysis_id as _twiki_analysis_id_module
 from archi.sources._twiki_analysis_id import (
     analysis_id_forms,
@@ -1576,12 +1576,10 @@ def _emit_targets(source_class: type) -> list[Any]:
     analysis-id pattern module is listed for the same reason: a new code
     there must re-emit every page.
     """
-    return [
-        source_class,
-        sys.modules[__name__],
-        _anonymizer,
-        _twiki_analysis_id_module,
-    ]
+    return emit_targets(
+        source_class, _anonymizer, _twiki_analysis_id_module,
+        _twiki_parse, _twiki_physics, docs,
+    )
 
 
 def _unreadable_dir_reason(root: Path) -> str | None:

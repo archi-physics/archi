@@ -1,0 +1,43 @@
+pact_version: 5
+id: source-probe-modules
+title: Include module-level fact builders in source change probes
+tier: 2
+why: >-
+  A reader can skip unchanged input after an upgrade even when a helper
+  outside its class would now produce different facts (#772). Including
+  the module in the probe causes one refresh on upgrade for affected readers.
+affected_code:
+- python/archi/sources/
+- python/tests/test_bundle_source_adapters.py
+- python/tests/sources/test_cmssw.py
+- python/tests/sources/test_indico_live.py
+- python/tests/sources/test_jira_comments.py
+- CHANGELOG.md
+requirements:
+- id: req.source-probe-modules.refresh
+  statement: >-
+    Fingerprint each Archi reader class, its module and shared fact builders
+    so a helper change refreshes unchanged input once. Keep existing probe
+    kinds and fact output unchanged.
+tasks:
+- id: task.source-probe-modules.refresh
+  requirement: req.source-probe-modules.refresh
+  verification: >-
+    Run python -m pytest python/tests/test_bundle_source_adapters.py
+    python/tests/sources/test_cmssw.py python/tests/sources/test_indico_live.py
+    python/tests/sources/test_jira_comments.py -q.
+    Exercise the shipped reader adapters and simulate a CMSSW module edit
+    with a fixed releases map, class and configuration.
+evidence:
+- kind: executed_test
+  requirement: req.source-probe-modules.refresh
+  status: pass
+  command: python -m pytest python/tests/sources python/tests/test_bundle_source_adapters.py
+    python/tests/auth/test_cache.py python/tests/packs/test_analysis_notes.py python/tests/packs/test_analysis_notes_walk.py
+    python/tests/packs/test_cms_analyses.py python/tests/packs/test_cms_analyses_edges.py
+    python/tests/test_alignment_page.py python/tests/test_package_metadata.py -q --tb=short
+  head: d73aba5cc8bd8bea653f39731736d05a6ae0dac2
+  at: '2026-12-22T12:35:13+00:00'
+  note: 1323 passed, 1 skipped. With the same frozen map and configuration, changing only
+    the CMSSW fact builder triggered one refresh. The following probe skipped the unchanged
+    input.

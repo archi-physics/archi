@@ -55,7 +55,8 @@ from archi.sources._physics_entities_vocabulary import (
     entity_node_id,
 )
 from archi.sources._run_modes import COMPLETED_SCOPE_RUN_MODES
-from archi.sources._sdk_adapter import ReaderAdapter
+from archi.sources import _physics_entities_vocabulary
+from archi.sources._sdk_adapter import ReaderAdapter, emit_targets
 
 
 def _sha256(text: str) -> str:
@@ -108,7 +109,7 @@ class PhysicsEntitySource:
                 "an_root": self.an_root,
                 "physics_filter": self.physics_filter,
             },
-            emit_targets=PhysicsEntitySource,
+            emit_targets=emit_targets(PhysicsEntitySource, _physics_entities_vocabulary),
         )
 
     # -- identity -----------------------------------------------------

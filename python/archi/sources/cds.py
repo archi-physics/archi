@@ -44,7 +44,8 @@ from okg.deployment import (
     PreflightResult,
 )
 
-from archi.sources._sdk_adapter import ReaderAdapter
+from archi.sources import _cds_parse
+from archi.sources._sdk_adapter import ReaderAdapter, emit_targets
 from archi.sources._cds_parse import (
     CDSOAIError,
     CDSRecord,
@@ -107,7 +108,7 @@ class CDSSource:
                 "metadata_prefix": self.metadata_prefix,
                 "max_records": self.max_records,
             },
-            emit_targets=CDSSource,
+            emit_targets=emit_targets(CDSSource, _cds_parse),
         )
 
     def _probe_content_items(self) -> list[tuple[str, Any]]:

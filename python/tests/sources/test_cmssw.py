@@ -652,6 +652,28 @@ def test_frozen_map_probe_binding_and_file_changes(frozen_map):
         source.run("missing")
 
 
+def test_frozen_map_refreshes_once_when_only_the_fact_builder_changes(frozen_map, monkeypatch):
+    import inspect
+    from archi.sources import cmssw
+
+    path, _, pin = frozen_map
+    before = _frozen_source(path, pin).change_probe.build_token()
+    getsource = inspect.getsource
+
+    def edited_source(target):
+        text = getsource(target)
+        if target is cmssw:
+            return text.replace("production architecture:", "production architectures:")
+        return text
+
+    monkeypatch.setattr(inspect, "getsource", edited_source)
+    probe = _frozen_source(path, pin).change_probe
+    result = probe.probe(cursor={"change_probe_token": before}, sync_scope=None)
+    assert result.changed
+    again = _frozen_source(path, pin).change_probe
+    assert not again.probe(cursor={"change_probe_token": result.token}, sync_scope=None).changed
+
+
 def test_frozen_map_accepts_cache_path_alias(frozen_map):
     path, _, pin = frozen_map
     source = CMSSWReleaseSource(cache_path=str(path), map_cache_digest=pin)

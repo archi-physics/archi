@@ -522,17 +522,17 @@ def test_the_option_changes_the_probe_config_and_the_hash(monkeypatch):
 
 
 def _emit_targets_of(source):
-    from archi.sources.indico_live import IndicoLiveSource as cls
-    import archi.sources.indico_live as module
-    return [cls, module]
+    from archi.sources import indico, indico_live
+    return [type(source), indico_live, indico]
 
 
 def test_the_probe_fingerprints_the_fact_builders_too():
     """The talk-emitting code is module-level, outside the class."""
     import archi.sources.indico_live as module
-    probe = IndicoLiveSource(event_ids=["1"], contributions=True).change_probe
+    source = IndicoLiveSource(event_ids=["1"], contributions=True)
+    probe = source.change_probe
     # same targets reproduce the same fingerprint; the class alone does not
-    same = ContentHashProbe_for(module, [IndicoLiveSource, module])
+    same = ContentHashProbe_for(module, _emit_targets_of(source))
     class_only = ContentHashProbe_for(module, IndicoLiveSource)
     assert probe._emit_version == same._emit_version
     assert probe._emit_version != class_only._emit_version
